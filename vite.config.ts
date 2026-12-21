@@ -8,8 +8,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
-      // adapter-auto does nothing locally and picks the Vercel adapter in CI;
-      // see "Deploy" in the README for why it is not adapter-vercel directly.
+      // adapter-auto selects Cloudflare Pages or Vercel in CI and skips local builds.
       adapter: adapter(),
       preprocess: vitePreprocess(),
       // Inline the (small, tree-shaken) stylesheet into the HTML head so first paint

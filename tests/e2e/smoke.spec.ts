@@ -7,7 +7,7 @@ test('direct pages expose useful titles and landmarks', async ({ page }) => {
   await expect(page.getByRole('main')).toHaveAttribute('id', 'main-content');
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
     'href',
-    'https://eugene-draitsev.vercel.app/',
+    'https://draitsau.dev/',
   );
 
   const jsonLd = await page.locator('script[type="application/ld+json"]').textContent();
@@ -20,13 +20,13 @@ test('direct pages expose useful titles and landmarks', async ({ page }) => {
 test('search-engine discovery endpoints list the public routes', async ({ request }) => {
   const robots = await request.get('/robots.txt');
   await expect(robots).toBeOK();
-  expect(await robots.text()).toContain('/sitemap.xml');
+  expect(await robots.text()).toContain('https://draitsau.dev/sitemap.xml');
 
   const sitemap = await request.get('/sitemap.xml');
   await expect(sitemap).toBeOK();
   const sitemapText = await sitemap.text();
   expect(sitemapText).toContain('/blog/gamedevjs-2026');
-  expect(sitemapText).toContain('/blog/agent-evals');
+  expect(sitemapText).toContain('https://draitsau.dev/blog/agent-evals');
 });
 
 test('the galaxy starts on its own after load, without blocking the page', async ({
@@ -47,31 +47,36 @@ test('the galaxy starts on its own after load, without blocking the page', async
   expect(errors).toEqual([]);
 });
 
-test('the app hydrates on a deployed hostname, where analytics start', async ({
-  page,
-  context,
-  baseURL,
-}) => {
-  // Vercel's analytics are skipped on localhost, so a break in that code only
-  // shows on a real host: serve the same build under another name.
-  await context.route('http://cv.test/**', async (route) => {
-    const { pathname, search } = new URL(route.request().url());
-    if (pathname.startsWith('/_vercel/')) {
-      // The scripts Vercel serves on its own deployments.
-      await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
-      return;
-    }
-    await route.fulfill({ response: await route.fetch({ url: `${baseURL}${pathname}${search}` }) });
-  });
+for (const host of ['eugene-draitsev.vercel.app', 'draitsau.dev']) {
+  test(`the app hydrates with the correct analytics on ${host}`, async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    // Serve the local build under both production names without using the live sites.
+    await context.route(`https://${host}/**`, async (route) => {
+      const { pathname, search } = new URL(route.request().url());
+      if (pathname.startsWith('/_vercel/')) {
+        // The scripts Vercel serves on its own deployments.
+        await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
+        return;
+      }
+      await route.fulfill({
+        response: await route.fetch({ url: `${baseURL}${pathname}${search}` }),
+      });
+    });
 
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('http://cv.test/');
-  await expect(page.locator('canvas.galaxy-canvas')).toHaveCount(1, { timeout: 15_000 });
-  await expect(page.locator('script[src*="/_vercel/insights/"]')).toHaveCount(1);
-  await expect(page.locator('script[src*="/_vercel/speed-insights/"]')).toHaveCount(1);
-  expect(errors).toEqual([]);
-});
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`https://${host}/`);
+    await expect(page.locator('canvas.galaxy-canvas')).toHaveCount(1, { timeout: 15_000 });
+    const expected = host === 'draitsau.dev' ? 0 : 1;
+    await expect(page.locator('script[src*="/_vercel/insights/"]')).toHaveCount(expected);
+    await expect(page.locator('script[src*="/_vercel/speed-insights/"]')).toHaveCount(expected);
+    await context.unrouteAll({ behavior: 'wait' });
+    expect(errors).toEqual([]);
+  });
+}
 
 test('client navigation restores route-specific titles', async ({ page }) => {
   await page.goto('/');

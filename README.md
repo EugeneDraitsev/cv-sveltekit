@@ -3,7 +3,7 @@
 My CV site. It is a normal prerendered SvelteKit page — work history, skills, blog — except
 the header is a 3D galaxy you can fly into.
 
-**Live: [eugene-draitsev.vercel.app](https://eugene-draitsev.vercel.app/)**
+**[draitsau.dev](https://draitsau.dev/)** · [Vercel](https://eugene-draitsev.vercel.app/)
 
 ![Procedural spiral galaxy rendered above the About section](docs/galaxy.webp)
 
@@ -118,7 +118,7 @@ Gameplay out of 495 entries. That post embeds live WebGL scenes straight from th
 - [TypeGPU](https://docs.swmansion.com/TypeGPU/) on WebGPU, with a WebGL2 fallback; WGSL
   shaders for the galaxy, star systems, terrain, atmosphere, water and plants
 - [Tailwind CSS v4](https://tailwindcss.com/), themed after a JetBrains syntax palette
-- Vercel
+- Cloudflare Pages and Vercel
 
 ## Develop
 
@@ -141,7 +141,7 @@ Three notes on that toolchain.
 
 SvelteKit 3 has no `svelte.config.js`: its options go to `sveltekit()` in `vite.config.ts`, and
 `$lib` is `#lib`, resolved through the `imports` field of `package.json` with the file extension
-written out. It needs Node 22.17 or newer. Vercel's analytics and speed-insights packages still
+written out. Use Node 22.19 or newer for Cloudflare builds. Vercel's analytics and speed-insights packages still
 read the removed `$app/stores` in their `/sveltekit` entries, which throws on a deployed host only,
 so [src/lib/insights.ts](src/lib/insights.ts) calls their generic injectors instead.
 
@@ -157,8 +157,10 @@ svelte-check refuses to start unless both are installed, so bumping `typescript`
 
 ## Deploy
 
-Pushing to `main` deploys to Vercel. Two things that will waste an afternoon if you do not
-know them:
+Pushing to `main` deploys independently to Cloudflare Pages and Vercel.
+Pages runs `bun run build` with `CF_PAGES=1` and publishes `.svelte-kit/cloudflare/`
+at [draitsau.dev](https://draitsau.dev/). The pages are prerendered and
+`/api/github.json` runs as a Pages Function. Vercel keeps its own adapter and analytics.
 
 - **Use Bun everywhere.** `bun.lock` is committed and CI installs with
   `bun install --frozen-lockfile`. `package-lock.json` stays ignored — an npm lockfile

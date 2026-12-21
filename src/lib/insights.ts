@@ -11,18 +11,14 @@ import { injectSpeedInsights } from '@vercel/speed-insights';
  * make, with the route passed in by the layout from `$app/state` instead.
  */
 
-// Vercel serves the scripts only from its own deployments. On a local preview
-// they 404 and log console errors (which lower Best Practices), so stay off.
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
-
 export interface Insights {
   /** Report a page view: once for the first page, then after every navigation. */
   pageview(route: string, path: string): void;
 }
 
-/** Inject both scripts. Returns null in a local build and outside the browser. */
+/** Only Vercel deployments serve the two /_vercel scripts. */
 export function startInsights(route: string | null): Insights | null {
-  if (typeof location === 'undefined' || LOCAL_HOSTS.has(location.hostname)) return null;
+  if (typeof location === 'undefined' || !location.hostname.endsWith('.vercel.app')) return null;
 
   // Set by Vercel at build time when observability is routed through the project.
   const basePath: string | undefined = import.meta.env.VITE_VERCEL_OBSERVABILITY_BASEPATH;

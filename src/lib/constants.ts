@@ -188,7 +188,7 @@ export const SITE_DATA = {
     github: 'https://github.com/EugeneDraitsev',
     email: 'ddrrai@gmail.com',
   },
-  siteUrl: 'https://eugene-draitsev.vercel.app/',
+  siteUrl: 'https://draitsau.dev/',
   pdf: '/eugene-draitsev.pdf',
   headerLinks: [
     {
