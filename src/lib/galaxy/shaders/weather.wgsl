@@ -20,7 +20,7 @@ fn auroraAbove(ro: vec3f, rd: vec3f, dither: f32) -> vec3f {
     let n: vec3f = p / r;
     let up: f32 = (r - base) / 0.03;
     let fold: f32 = gnoise(n * 14.0 + vec3f(0.0, time * 0.02, 0.0)) * 0.9;
-    let ridge: f32 = 1.0 - abs(gnoise(n * vec3f(9.0, 26.0, 9.0) + vec3f(fold, time * 0.015, fold)));
+    let ridge: f32 = max(1.0 - abs(gnoise(n * vec3f(9.0, 26.0, 9.0) + vec3f(fold, time * 0.015, fold))), 0.0);
     let curtain: f32 = pow(ridge, 16.0);
     // Fine rays run along the curtain and flicker as they drift.
     let rays: f32 = 0.55 + 0.45 * gnoise(n * 170.0 + vec3f(time * 0.25, 0.0, fold * 3.0));

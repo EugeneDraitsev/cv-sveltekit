@@ -129,7 +129,7 @@ fn shadeLiquid(row: i32, planet: Planet, n: vec3f, h: f32, viewDir: vec3f, dist:
   let w2: f32 = taps.y;
   let ripple: vec3f = (tangentU * (w1 * 0.6 + w2 * 0.25) + tangentV * (w2 * 0.6 - w1 * 0.2)) * 0.18 * fade;
   let wn: vec3f = normalize(n + ripple);
-  let fresnel: f32 = 0.03 + 0.97 * pow(1.0 - max(dot(wn, -viewDir), 0.0), 5.0);
+  let fresnel: f32 = 0.03 + 0.97 * pow(1.0 - clamp(dot(wn, -viewDir), 0.0, 1.0), 5.0);
   let absorb: f32 = 1.0 - exp(-depthM * 0.06);
   var body: vec3f = mix(shallow, deep, absorb);
   let diffuse: vec3f = body * (sunLight * max(dot(n, sun), 0.0) * 0.6 + ambient);
@@ -184,7 +184,9 @@ fn shadowTap(index: i32, coord: vec2i) -> f32 {
   return textureLoad(shadow1, coord, 0);
 }
 
-// 1 = fully lit. 3×3 PCF; the far cascade fades out at its edge. The lookup
+// 1 = fully lit. A box two texels wide, slid smoothly over 3×3 of them (equal
+// weights would leave a comb of steps along the edge of every shadow); the far
+// cascade fades out at its edge. The lookup
 // starts a little off the surface, along its normal: under a low sun a fixed
 // depth bias leaves the ground striped with its own shadow.
 fn sunShadow(rel: vec3f, normal: vec3f) -> f32 {
@@ -207,14 +209,16 @@ fn sunShadow(rel: vec3f, normal: vec3f) -> f32 {
   let uv: vec2f = ndcToUv(l.xy) * size;
   let texel: f32 = 2.0 * cascadeData(index).w / size;
   let bias: f32 = texel * 1.2 / (2.0 * pl.shadow.x);
+  let part: vec2f = fract(uv);
   var lit: f32 = 0.0;
   for (var y: i32 = -1; y <= 1; y = y + 1) {
     for (var x: i32 = -1; x <= 1; x = x + 1) {
       let coord: vec2i = clamp(vec2i(floor(uv)) + vec2i(x, y), vec2i(0), vec2i(i32(size) - 1));
-      lit = lit + select(0.0, 1.0, l.z - bias <= shadowTap(index, coord));
+      let share: vec2f = vec2f(select(select(1.0, part.x, x > 0), 1.0 - part.x, x < 0), select(select(1.0, part.y, y > 0), 1.0 - part.y, y < 0));
+      lit = lit + select(0.0, share.x * share.y, l.z - bias <= shadowTap(index, coord));
     }
   }
-  var result: f32 = lit / 9.0;
+  var result: f32 = lit * 0.25;
   if (index == 1) {
     result = mix(result, 1.0, smoothstep(0.8, 0.98, max(abs(l.x), abs(l.y))));
   }

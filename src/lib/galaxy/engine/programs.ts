@@ -78,6 +78,35 @@ fn fs(fsIn: Varyings) -> FragOut {
   outputs: [{ format: 'rgba16float' }],
 });
 
+/**
+ * Averages the march with itself two texels over, across and down. Together
+ * with the 2×2 filter of volumeAtScreen() that is one 4×4 box: it holds each
+ * of the sixteen offsets of rayOffset() once, so nothing of them is left.
+ */
+export const galaxySettleProgram = (): PipelineDesc => ({
+  label: 'galaxy settle',
+  code: `${COMMON}
+${FULLSCREEN_VS}
+// The two texels either side, both inside the picture and four steps apart
+// at most, which is the period of the pattern.
+fn beside(at: i32, size: i32) -> vec2i {
+  return vec2i(select(at - 1, min(at + 3, size - 1), at < 1), select(at + 1, max(at - 3, 0), at + 1 >= size));
+}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  let size: vec2i = vec2i(textureDimensions(marchTex));
+  let x: vec2i = beside(i32(fsIn.position.x), size.x);
+  let y: vec2i = beside(i32(fsIn.position.y), size.y);
+  o.color0 = (textureLoad(marchTex, vec2i(x.x, y.x), 0) + textureLoad(marchTex, vec2i(x.y, y.x), 0)
+    + textureLoad(marchTex, vec2i(x.x, y.y), 0) + textureLoad(marchTex, vec2i(x.y, y.y), 0)) * 0.25;
+  return o;
+}`,
+  uniforms: [],
+  textures: [{ name: 'marchTex' }],
+  varyings: [{ name: 'ndc', type: 'vec2f' }],
+  outputs: [{ format: 'rgba16float' }],
+});
+
 /** The sky behind everything, with the marched galaxy laid over it. */
 export const backgroundProgram = (): PipelineDesc => ({
   label: 'background',

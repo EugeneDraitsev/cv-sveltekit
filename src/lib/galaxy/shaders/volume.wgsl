@@ -18,12 +18,12 @@ fn volumeAt(p: vec3f) -> vec4f {
   let fine: f32 = noise3(p * vec3f(3.8, 7.0, 3.8) + vec3f(coarse * 2.0));
   let phase: f32 = 2.0 * (theta - 3.5 * log(1.0 + r / 1.4));
   let disturbed: f32 = phase + (coarse - 0.5) * 1.9;
-  let arms: f32 = pow(0.5 + 0.5 * cos(disturbed), 5.0);
-  let branches: f32 = pow(0.5 + 0.5 * cos(disturbed + 3.14159 + 0.45 * sin(r)), 9.0) * 0.32;
+  let arms: f32 = pow(max(0.5 + 0.5 * cos(disturbed), 0.0), 5.0);
+  let branches: f32 = pow(max(0.5 + 0.5 * cos(disturbed + 3.14159 + 0.45 * sin(r)), 0.0), 9.0) * 0.32;
   let structure: f32 = (arms + branches) * smoothstep(0.7, 2.5, r);
   let clumps: f32 = pow(max(coarse * 2.2 - 0.40, 0.0), 2.3) * (0.35 + fine * 1.2);
   let radial: f32 = exp(-r * 0.16) * edge;
-  let lane: f32 = pow(0.5 + 0.5 * cos(disturbed + 0.46), 17.0);
+  let lane: f32 = pow(max(0.5 + 0.5 * cos(disturbed + 0.46), 0.0), 17.0);
   let filaments: f32 = smoothstep(0.34, 0.70, coarse * 0.65 + fine * 0.35);
   let dustVertical: f32 = exp(-h * h / (thickness * thickness * 0.50));
   let dust: f32 = (lane * 2.4 + structure * filaments * 1.3 + 0.08) * radial * dustVertical * smoothstep(0.65, 2.0, r);

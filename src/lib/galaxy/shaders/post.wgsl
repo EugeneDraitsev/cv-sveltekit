@@ -1,8 +1,10 @@
 // Bloom chain and filmic tone mapping.
 // Requires common.wgsl and the `post` uniforms.
 
+// Whatever a shader got wrong in one pixel stays in that pixel: clamping turns
+// a NaN into black, which bloom would otherwise spread into a bright blot.
 fn bloomTap(uv: vec2f) -> vec3f {
-  return textureSampleLevel(srcTex, linearSampler, uv, 0.0).rgb;
+  return clamp(textureSampleLevel(srcTex, linearSampler, uv, 0.0).rgb, vec3f(0.0), vec3f(6.0e4));
 }
 
 // One downsample-and-blur step; the first level also applies a soft threshold.
@@ -31,7 +33,7 @@ fn acesFilm(x: vec3f) -> vec3f {
 // The picture as it will be shown at `uv`, bloom included; alpha as stored.
 fn graded(uv: vec2f, glow: vec3f) -> vec4f {
   let hdr: vec4f = textureSampleLevel(srcTex, linearSampler, uv, 0.0);
-  return vec4f(acesFilm((hdr.rgb + glow) * post.look.x), hdr.a);
+  return vec4f(acesFilm((clamp(hdr.rgb, vec3f(0.0), vec3f(6.0e4)) + glow) * post.look.x), hdr.a);
 }
 
 fn brightness(c: vec3f) -> f32 {
@@ -87,8 +89,9 @@ fn composite(ndc: vec2f, uv: vec2f, pixel: vec2f) -> vec4f {
   let lifted: vec3f = pow(post.paper.rgb, vec3f(2.2));
   col = lifted + col * (vec3f(1.0) - lifted);
   var display: vec3f = pow(max(col, vec3f(0.0)), vec3f(1.0 / 2.2));
-  // Triangular dither hides banding in the dark gradients.
-  let n: f32 = hash21(pixel + vec2f(fract(post.viewport.z) * 61.0)) + hash21(pixel.yx + vec2f(17.3)) - 1.0;
+  // Triangular dither hides banding in the dark gradients. It stays put: new
+  // noise every frame would make a still picture hiss.
+  let n: f32 = hash21(pixel) + hash21(pixel.yx + vec2f(17.3)) - 1.0;
   display = display + vec3f(n / 255.0);
   return vec4f(display, 1.0);
 }

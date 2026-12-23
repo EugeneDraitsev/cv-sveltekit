@@ -138,7 +138,8 @@ struct FloraPoint {
   rel: vec3f,
   nrm: vec3f,
   info: vec4f,
-  tint: vec3f,
+  // rgb, and a number of its own for every plant (0..1).
+  tint: vec4f,
   present: f32,
 }
 fn floraPoint(vsIn: VertexIn) -> FloraPoint {
@@ -172,7 +173,7 @@ fn floraPoint(vsIn: VertexIn) -> FloraPoint {
   t.rel = place.xyz + (east * local.x + up * local.y + north * local.z) * k;
   t.nrm = normalize(east * vsIn.nrm.x + up * vsIn.nrm.y + north * vsIn.nrm.z);
   t.info = vec4f(vsIn.extra.x, sway, a.w, clamp(vsIn.pos.y / 6.0, 0.0, 1.0));
-  t.tint = look.rgb;
+  t.tint = vec4f(look.rgb, fract(look.w * 43.17));
   return t;
 }`;
 
@@ -212,16 +213,17 @@ fn fs(fsIn: Varyings) -> FragOut {
   }
   let bounce: vec3f = (sunLight * max(dot(up, sun), 0.0) + sunLight1 * max(dot(up, pl.sun1.xyz), 0.0)) * 0.05;
   let ambient: vec3f = skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up) + bounce;
-  let grain: f32 = fract(sin(dot(floor(fsIn.rel * 9000.0), vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
-  var albedo: vec3f = fsIn.tint;
+  let grain: f32 = fsIn.tint.w;
+  let tint: vec3f = fsIn.tint.rgb;
+  var albedo: vec3f = tint;
   var emission: vec3f = vec3f(0.0);
   if (part < 0.5) {
-    albedo = select(vec3f(0.17, 0.11, 0.07), fsIn.tint * 0.55 + vec3f(0.06), isStone(kind));
+    albedo = select(vec3f(0.17, 0.11, 0.07), tint * 0.55 + vec3f(0.06), isStone(kind));
   } else if (part < 1.5) {
     // Darker inside the crown, lighter at the tips, a little per-leaf noise.
-    albedo = fsIn.tint * (0.62 + 0.45 * fsIn.info.y) * (0.9 + grain * 0.2);
+    albedo = tint * (0.62 + 0.45 * fsIn.info.y) * (0.9 + grain * 0.2);
   } else if (part < 2.5) {
-    albedo = select(vec3f(0.92, 0.9, 0.86), mix(fsIn.tint, vec3f(1.0, 0.75, 0.88), 0.55), kind == 23 || kind == 25 || kind == 14);
+    albedo = select(vec3f(0.92, 0.9, 0.86), mix(tint, vec3f(1.0, 0.75, 0.88), 0.55), kind == 23 || kind == 25 || kind == 14);
     if (kind == 25) {
       albedo = mix(vec3f(0.95, 0.85, 0.2), mix(vec3f(0.85, 0.25, 0.4), vec3f(0.55, 0.45, 0.95), step(0.5, grain)), step(0.33, grain));
     }
@@ -230,9 +232,9 @@ fn fs(fsIn: Varyings) -> FragOut {
     // facets turned to the eye shine brightest.
     let broad: bool = kind == 15 || kind == 28 || kind == 34;
     let facing: f32 = abs(dot(normal, viewDir));
-    let deep: vec3f = fsIn.tint * fsIn.tint / max(max(fsIn.tint.r, max(fsIn.tint.g, fsIn.tint.b)), 0.05);
-    emission = select(fsIn.tint * 1.7, deep * (0.12 + 0.55 * facing * facing), broad);
-    albedo = fsIn.tint * 0.4;
+    let deep: vec3f = tint * tint / max(max(tint.r, max(tint.g, tint.b)), 0.05);
+    emission = select(tint * 1.7, deep * (0.12 + 0.55 * facing * facing), broad);
+    albedo = tint * 0.4;
   }
   let ndl: f32 = max(dot(normal, sun), 0.0);
   // Leaves let light through: backlit foliage glows softly.
@@ -267,7 +269,7 @@ fn fs(fsIn: Varyings) -> FragOut {
     { name: 'rel', type: 'vec3f' },
     { name: 'nrm', type: 'vec3f' },
     { name: 'info', type: 'vec4f' },
-    { name: 'tint', type: 'vec3f' },
+    { name: 'tint', type: 'vec4f' },
   ],
   outputs: [{ format: 'rgba16float', blend: 'premultiplied' }, { format: 'rgba32float' }],
   depth: { write: true, compare: 'less' },

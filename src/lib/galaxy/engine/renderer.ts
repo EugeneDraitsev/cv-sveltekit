@@ -8,6 +8,7 @@ import {
   bloomProgram,
   compositeProgram,
   galaxyStarsProgram,
+  galaxySettleProgram,
   galaxyVolumeProgram,
   skyStarsProgram,
   systemProgram,
@@ -52,10 +53,12 @@ export class Renderer {
   private blooms: Texture[] = [];
   private volume!: Texture;
   private skyField!: Texture;
+  /** The volume march as drawn, and with the pattern of its rays averaged out. */
   private march: Texture | null = null;
+  private settled: Texture | null = null;
   private planetTex: Texture;
   private pipelines!: Record<
-    'march' | 'background' | 'stars' | 'systems' | 'bloom' | 'composite',
+    'march' | 'settle' | 'background' | 'stars' | 'systems' | 'bloom' | 'composite',
     Pipeline
   >;
   /** What only a view from inside a star system draws; see ensureSystem(). */
@@ -102,6 +105,7 @@ export class Renderer {
       bakeVolumeProgram(),
       bakeSkyProgram(),
       galaxyVolumeProgram(),
+      galaxySettleProgram(),
       backgroundProgram(),
       galaxyStarsProgram(),
       systemStarsProgram(),
@@ -110,16 +114,17 @@ export class Renderer {
     ];
     const total = programs.reduce((sum, desc) => sum + desc.code.length, 0);
     let done = 0;
-    const [bake, bakeSky, march, background, stars, systems, bloom, composite] = await Promise.all(
-      programs.map((desc) =>
-        b.createPipeline(desc).then((pipeline) => {
-          done += desc.code.length;
-          onProgress?.(done / total);
-          return pipeline;
-        }),
-      ),
-    );
-    this.pipelines = { march, background, stars, systems, bloom, composite };
+    const [bake, bakeSky, march, settle, background, stars, systems, bloom, composite] =
+      await Promise.all(
+        programs.map((desc) =>
+          b.createPipeline(desc).then((pipeline) => {
+            done += desc.code.length;
+            onProgress?.(done / total);
+            return pipeline;
+          }),
+        ),
+      );
+    this.pipelines = { march, settle, background, stars, systems, bloom, composite };
     this.volume = b.createTexture({
       width: this.atlasSize[0],
       height: this.atlasSize[1],
@@ -227,24 +232,21 @@ export class Renderer {
   }
 
   /**
-   * The target of the volume march, a share of the frame's size. It is only
+   * The targets of the volume march, a share of the frame's size. It is only
    * replaced when that share really changes, so no flight reallocates it
    * frame after frame.
    */
-  private marchTarget(scale: number) {
+  private marchTargets(scale: number) {
     const width = Math.max(1, Math.ceil(this.width * scale));
     const height = Math.max(1, Math.ceil(this.height * scale));
     if (this.march?.width !== width || this.march.height !== height) {
-      if (this.march) this.backend.destroyTexture(this.march);
-      this.march = this.backend.createTexture({
-        width,
-        height,
-        format: 'rgba16float',
-        render: true,
-        label: 'galaxy march',
-      });
+      for (const t of [this.march, this.settled]) if (t) this.backend.destroyTexture(t);
+      const target = (label: string) =>
+        this.backend.createTexture({ width, height, format: 'rgba16float', render: true, label });
+      this.march = target('galaxy march');
+      this.settled = target('galaxy march, settled');
     }
-    return this.march;
+    return [this.march, this.settled!];
   }
 
   /** Instance data for the explorable systems: 12 floats per system. */
@@ -272,8 +274,8 @@ export class Renderer {
     const p = this.pipelines;
     b.beginFrame();
     if (frame.background) {
-      const target = this.marchTarget(frame.volumeScale);
-      const pass = b.beginPass({ color: [target], clearColor: [0, 0, 0, 0], label: 'volume' });
+      const [march, settled] = this.marchTargets(frame.volumeScale);
+      const pass = b.beginPass({ color: [march], clearColor: [0, 0, 0, 0], label: 'volume' });
       pass.draw({
         pipeline: p.march,
         uniforms: [this.galaxyUniform],
@@ -281,13 +283,16 @@ export class Renderer {
         count: 3,
       });
       pass.end();
+      const settle = b.beginPass({ color: [settled], clearColor: null, label: 'settle' });
+      settle.draw({ pipeline: p.settle, uniforms: [], textures: [march], count: 3 });
+      settle.end();
     }
     const scene = b.beginPass({ color: [this.hdr], clearColor: [0, 0, 0, 1], label: 'scene' });
-    if (frame.background && this.march) {
+    if (frame.background && this.settled) {
       scene.draw({
         pipeline: p.background,
         uniforms: [this.galaxyUniform],
-        textures: [this.volume, this.skyField, this.march],
+        textures: [this.volume, this.skyField, this.settled],
         count: 3,
       });
     }

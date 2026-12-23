@@ -36,30 +36,51 @@ fn erfApprox(x: f32) -> f32 {
   return sign(x) * (1.0 - k * exp(-x * x));
 }
 
-fn gaussianIntegral(ro: vec3f, rd: vec3f, sigma: vec3f, limit: f32) -> f32 {
-  let o: vec3f = ro / sigma;
-  let d: vec3f = rd / sigma;
-  let a: f32 = dot(d, d);
-  let b: f32 = dot(o, d);
-  let near: f32 = -b / a;
-  let height: f32 = exp(-max(0.0, dot(o, o) - b * b / a));
-  return height * 0.886226925 / sqrt(a) * (erfApprox(sqrt(a) * (limit - near)) - erfApprox(-sqrt(a) * near));
+// The bulge: three nested Gaussians, whose light along a ray has a closed
+// form. For each (x, y, z): how sharp it is along this ray, where the ray
+// passes closest, and how much light lies along half of it.
+struct CoreRay {
+  sharp: vec3f,
+  near: vec3f,
+  light: vec3f,
 }
 
-fn coreIntegral(ro: vec3f, rd: vec3f, limit: f32) -> vec3f {
+fn coreRay(ro: vec3f, rd: vec3f) -> CoreRay {
   let th: f32 = galaxy.detail.z;
-  return vec3f(2.3, 1.5, 0.76) * gaussianIntegral(ro, rd, vec3f(0.44, 0.36 * th, 0.44), limit) * 4.4
-    + vec3f(1.6, 0.94, 0.43) * gaussianIntegral(ro, rd, vec3f(1.20, 0.85 * th, 1.20), limit) * 0.95
-    + vec3f(1.1, 0.73, 0.42) * gaussianIntegral(ro, rd, vec3f(2.7, 1.25 * th, 2.7), limit) * 0.070;
+  var ray: CoreRay;
+  for (var i: i32 = 0; i < 3; i = i + 1) {
+    let sigma: vec3f = select(select(vec3f(2.7, 1.25 * th, 2.7), vec3f(1.20, 0.85 * th, 1.20), i == 1), vec3f(0.44, 0.36 * th, 0.44), i == 0);
+    let o: vec3f = ro / sigma;
+    let d: vec3f = rd / sigma;
+    let a: f32 = dot(d, d);
+    let b: f32 = dot(o, d);
+    ray.sharp[i] = sqrt(a);
+    ray.near[i] = -b / a;
+    ray.light[i] = exp(-max(0.0, dot(o, o) - b * b / a)) * 0.886226925 / sqrt(a);
+  }
+  return ray;
 }
 
-fn coreDensity(p: vec3f) -> vec3f {
-  let th: f32 = galaxy.detail.z;
-  let a: vec3f = p / vec3f(0.44, 0.36 * th, 0.44);
-  let b: vec3f = p / vec3f(1.20, 0.85 * th, 1.20);
-  let c: vec3f = p / vec3f(2.7, 1.25 * th, 2.7);
-  return vec3f(2.3, 1.5, 0.76) * exp(-dot(a, a)) * 4.4 + vec3f(1.6, 0.94, 0.43) * exp(-dot(b, b)) * 0.95
-    + vec3f(1.1, 0.73, 0.42) * exp(-dot(c, c)) * 0.070;
+// Light of the bulge along the ray as far as `t`, up to a constant: only
+// differences mean anything.
+fn coreUpTo(ray: CoreRay, t: f32) -> vec3f {
+  let x: vec3f = ray.sharp * (vec3f(t) - ray.near);
+  let each: vec3f = ray.light * vec3f(erfApprox(x.x), erfApprox(x.y), erfApprox(x.z));
+  return vec3f(2.3, 1.5, 0.76) * (each.x * 4.4) + vec3f(1.6, 0.94, 0.43) * (each.y * 0.95) + vec3f(1.1, 0.73, 0.42) * (each.z * 0.070);
+}
+
+// Offsets for the first step of neighbouring rays: a 4×4 pattern in which any
+// 2×2 pixels hold four evenly spaced ones. Averaged over 4×4 pixels (by
+// galaxySettleProgram and volumeAtScreen) it equals sixteen times the steps.
+// It never changes: random offsets would leave grain, and new ones each frame
+// a hiss like an old TV's.
+fn rayOffset(pixel: vec2f) -> f32 {
+  let p: vec2i = vec2i(pixel);
+  let x: i32 = p.x & 3;
+  let y: i32 = p.y & 3;
+  let fine: i32 = ((x ^ y) & 1) * 2 + (y & 1);
+  let coarse: i32 = (((x ^ y) >> 1u) & 1) * 2 + ((y >> 1u) & 1);
+  return (f32(fine * 4 + coarse) + 0.5) / 16.0;
 }
 
 // ─── The sky behind the galaxy ─────────────────────────────────────────────
@@ -120,31 +141,35 @@ fn renderVolume(eye: vec3f, rdWorld: vec3f, pixel: vec2f) -> vec4f {
   let farV: vec3f = max(a, b);
   let start: f32 = max(0.0, max(nearV.x, max(nearV.y, nearV.z)));
   let end: f32 = min(farV.x, min(farV.y, farV.z));
+  let core: CoreRay = coreRay(ro, rd);
+  var passed: vec3f = coreUpTo(core, 0.0);
+  let whole: vec3f = coreUpTo(core, 1000.0);
   if (end <= start) {
-    return vec4f(coreIntegral(ro, rd, 1000.0), 0.0);
+    return vec4f(whole - passed, 0.0);
   }
   let steps: f32 = galaxy.detail.x;
   let dt: f32 = (end - start) / steps;
-  let jitter: f32 = hash21(pixel + vec2f(fract(galaxy.viewport.z * 7.13) * 31.0, 0.73));
-  var t: f32 = start + dt * jitter;
+  let offset: f32 = rayOffset(pixel);
   var depth: f32 = 0.0;
-  var color: vec3f = coreIntegral(ro, rd, start);
-  let coreAfter: vec3f = max(coreIntegral(ro, rd, 1000.0) - coreIntegral(ro, rd, end), vec3f(0.0));
+  let before: vec3f = coreUpTo(core, start);
+  var color: vec3f = before - passed;
+  passed = before;
   let squash: vec3f = vec3f(1.0, 1.0 / galaxy.detail.z, 1.0);
   let shape: vec3f = twistShape();
   for (var i: i32 = 0; i < 160; i = i + 1) {
     if (f32(i) >= steps) {
       break;
     }
-    let p: vec3f = ro + rd * t;
+    let p: vec3f = ro + rd * (start + dt * (f32(i) + offset));
     let gas: vec4f = sampleVolume(rotateY(p, -armTwist(p.xz, shape)) * squash);
     let dust: f32 = gas.a * galaxy.look.w;
     let extinction: vec3f = DUST_TINT * dust + vec3f(0.0001);
-    let emission: vec3f = gas.rgb * galaxy.look.z * 2.8 + coreDensity(p);
+    let core1: vec3f = coreUpTo(core, start + dt * f32(i + 1));
+    let emission: vec3f = gas.rgb * galaxy.look.z * 2.8 + (core1 - passed) / dt;
+    passed = core1;
     // Analytic per-step integration keeps brightness stable across step counts.
     color = color + dustVeil(depth) * emission * (vec3f(1.0) - exp(-extinction * dt)) / extinction;
     depth = depth + dust * dt;
-    t = t + dt;
   }
-  return vec4f(color + coreAfter * dustVeil(depth), depth);
+  return vec4f(color + max(whole - passed, vec3f(0.0)) * dustVeil(depth), depth);
 }

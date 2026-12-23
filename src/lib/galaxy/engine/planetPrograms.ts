@@ -317,7 +317,11 @@ fn fs(fsIn: Varyings) -> FragOut {
     let ndl1: f32 = max(dot(normal, pl.sun1.xyz), 0.0);
     let shade: f32 = sunShadow(fsIn.rel, normalize(fsIn.normal));
     let ao: f32 = fsIn.data.w * (1.0 - canopy * 0.3);
-    let diffuse: vec3f = (sunLight * ndl + sunLight1 * ndl1) * shade + ambient * ao * (0.65 + 0.35 * dot(normal, n));
+    // Along a crest the ground turns from the sun within a single pixel. Lit
+    // in full, those pixels would string white dots along the ridge: give
+    // them about the average of both sides.
+    let turning: f32 = 1.0 - 0.75 * smoothstep(0.2, 0.7, length(fwidth(fsIn.normal)));
+    let diffuse: vec3f = (sunLight * ndl + sunLight1 * ndl1) * (shade * turning) + ambient * ao * (0.65 + 0.35 * dot(normal, n));
     color = albedo * diffuse;
     if (m.roughness < 0.5) {
       let hv: vec3f = normalize(sun - viewDir);
@@ -510,20 +514,29 @@ fn vs(vsIn: VertexIn) -> Varyings {
   let world: vec3f = pl.weatherEast.xyz * p.x + up * p.y + pl.weatherNorth.xyz * p.z;
   let dist: f32 = max(length(world), 0.001);
   let edge: vec3f = abs(p) / side;
-  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(0.5, 1.6, dist);
-  // Never thinner than a pixel: fainter instead.
+  // The faster the eye, the further off it still makes out a single speck.
+  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(0.5, 1.6, dist / (1.0 + pl.weatherFlow.w * 0.1));
+  // Never thinner than two pixels: fainter instead.
   let pixel: f32 = dist * pl.eye.w * 2.0 / pl.viewport.y;
-  let size: f32 = max(m.size, pixel * 0.7);
+  let size: f32 = max(m.size, pixel);
+  // In flight a particle crosses metres between two frames. Drawn as a dot it
+  // would be a white pixel that flashes up once, so it is drawn as the eye or
+  // a film would see it: smeared along its path and that much fainter.
+  let passing: vec3f = m.velocity - pl.weatherFlow.xyz;
+  let pace: f32 = length(passing);
+  let smear: f32 = max(m.stretch, pace / 120.0);
   let corner: vec2f = vec2f(f32(vsIn.vertexIndex & 1u), f32((vsIn.vertexIndex >> 1u) & 1u)) * 2.0 - vec2f(1.0);
   var along: vec3f = pl.up.xyz;
   var across: vec3f = pl.right.xyz;
   var reach: f32 = size;
   var width: f32 = size;
-  if (m.stretch > 0.0) {
-    let v: vec3f = m.velocity;
-    along = normalize(pl.weatherEast.xyz * v.x + up * v.y + pl.weatherNorth.xyz * v.z);
-    across = normalize(cross(along, world));
-    reach = size + m.stretch;
+  if (smear > size && pace > 0.001) {
+    let v: vec3f = passing / pace;
+    along = pl.weatherEast.xyz * v.x + up * v.y + pl.weatherNorth.xyz * v.z;
+    // Coming straight at the eye it has no side to show.
+    let side0: vec3f = cross(along, world);
+    across = side0 / max(length(side0), 0.0001);
+    reach = size + smear;
   } else if (kind == 6) {
     // Petals tumble.
     let spin: f32 = time * (1.5 + h.x * 2.0) + h.y * TAU;
@@ -542,7 +555,13 @@ fn vs(vsIn: VertexIn) -> Varyings {
   let sun: vec3f = pl.sun0.xyz;
   let sunLight: vec3f = pl.sun0Color.rgb * sunTransmittance(pl.eye.xyz, sun, air) * smoothstep(-0.03, 0.03, dot(up, sun));
   let light: vec3f = sunLight * 0.42 + skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up);
-  var strength: f32 = fade * min(m.size / size, 1.0);
+  let thin: f32 = min(m.size / size, 1.0);
+  // As much light as the still particle gives, spread along the smear.
+  let spread: f32 = select(thin, (m.size + m.stretch) / reach, reach > size + 0.0001);
+  var strength: f32 = fade * thin * min(spread, 1.0);
+  // On the wing only rain is left to see; the rest is for standing in.
+  let calm: vec2f = select(vec2f(5.0, 26.0), vec2f(60.0, 220.0), kind == 2);
+  strength = strength * (1.0 - smoothstep(calm.x, calm.y, pl.weatherFlow.w));
   if (kind == 2) {
     strength = strength * 0.3;
   }

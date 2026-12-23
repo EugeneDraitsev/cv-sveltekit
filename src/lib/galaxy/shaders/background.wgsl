@@ -184,14 +184,15 @@ fn deepSky(rd: vec3f) -> vec3f {
   return base + (clouds.rgb * galaxy.screen.w + (stars + farGalaxies(face, pixel)) * (field * galaxy.screen.z)) * clouds.w;
 }
 
-// The reduced-resolution volume, read through a small tent so neither its
-// texels nor the march's per-pixel jitter show.
+// The reduced-resolution volume. Four taps, each exactly half a texel off to
+// both sides, weigh any 2×2 pattern alike wherever they fall: what is left of
+// rayOffset() cancels out instead of showing as grain.
 fn volumeAtScreen(uv: vec2f) -> vec4f {
-  let texel: vec2f = vec2f(0.5) / vec2f(textureDimensions(marchTex));
-  return (textureSampleLevel(marchTex, linearSampler, uv + texel * vec2f(1.0, 0.4), 0.0)
-    + textureSampleLevel(marchTex, linearSampler, uv + texel * vec2f(-0.4, 1.0), 0.0)
-    + textureSampleLevel(marchTex, linearSampler, uv + texel * vec2f(-1.0, -0.4), 0.0)
-    + textureSampleLevel(marchTex, linearSampler, uv + texel * vec2f(0.4, -1.0), 0.0)) * 0.25;
+  let reach: vec2f = vec2f(0.5) / vec2f(textureDimensions(marchTex));
+  return (textureSampleLevel(marchTex, linearSampler, uv + reach, 0.0)
+    + textureSampleLevel(marchTex, linearSampler, uv + reach * vec2f(-1.0, 1.0), 0.0)
+    + textureSampleLevel(marchTex, linearSampler, uv - reach, 0.0)
+    + textureSampleLevel(marchTex, linearSampler, uv + reach * vec2f(1.0, -1.0), 0.0)) * 0.25;
 }
 
 // The whole background: deep sky behind the galaxy's light and dust.

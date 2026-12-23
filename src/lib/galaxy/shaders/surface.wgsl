@@ -122,8 +122,8 @@ fn biomeGround(row: i32, index: i32, t: f32, slope: f32, wet: f32, detail: f32, 
       for (var i: i32 = 0; i < 3; i = i + 1) {
         cracks[i] = gnoise(select(select(q * 0.21 + vec3f(8.0), q * 5.7 + vec3f(3.1), i == 1), q, i == 0));
       }
-      let vein: f32 = 1.0 - abs(cracks.x);
-      let fine: f32 = 1.0 - abs(cracks.y);
+      let vein: f32 = max(1.0 - abs(cracks.x), 0.0);
+      let fine: f32 = max(1.0 - abs(cracks.y), 0.0);
       let fineAa: f32 = 1.0 - smoothstep(0.15, 0.6, spread.y * 900.0 * 5.7);
       let heat: f32 = smoothstep(-0.35, 0.4, cracks.z);
       let near: f32 = pow(vein, 34.0) + pow(vein, 9.0) * 0.16 + pow(fine, 22.0) * 0.3 * fineAa * smoothstep(0.45, 0.95, vein);

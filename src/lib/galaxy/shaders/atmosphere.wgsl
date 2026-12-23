@@ -46,7 +46,8 @@ fn chapman(x: f32, h: f32, cosZenith: f32) -> f32 {
   if (cosZenith >= 0.0) {
     return c / (c * cosZenith + 1.0) * exp(-h);
   }
-  let x0: f32 = sqrt(1.0 - cosZenith * cosZenith) * (x + h);
+  // Opposite the sun the cosine can round to just below -1: no root of that.
+  let x0: f32 = sqrt(max(1.0 - cosZenith * cosZenith, 0.0)) * (x + h);
   let c0: f32 = sqrt(x0);
   return 2.0 * c0 * exp(min(x - x0, 60.0)) - c / (1.0 - c * cosZenith) * exp(-h);
 }

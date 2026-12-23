@@ -134,6 +134,8 @@ export const PlanetBlock = uniformBlock('PlanetParams', {
   weatherEye: 'vec4',
   weatherEast: 'vec4',
   weatherNorth: 'vec4',
+  /** The eye's velocity (metres a second) along the same axes, and its speed. */
+  weatherFlow: 'vec4',
 });
 
 /** Which shadow cascade a depth-only draw renders. */

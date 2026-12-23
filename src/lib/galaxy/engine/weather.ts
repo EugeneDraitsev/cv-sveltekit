@@ -3,7 +3,17 @@ import { DRIFTS, type Drift } from '../world/biomes';
 import { hexToRgb, srgbToLinear } from '../world/color';
 import type { PlanetData } from '../world/system';
 import type { PlanetBlock } from './blocks';
-import { cross, damp, dot, normalize, perpendicular, smoothstep, sub, type Vec3 } from './math';
+import {
+  cross,
+  damp,
+  dot,
+  length,
+  normalize,
+  perpendicular,
+  smoothstep,
+  sub,
+  type Vec3,
+} from './math';
 
 /** Side of the box of particles that travels with the camera, in metres. */
 const BOX: Record<Drift, number> = {
@@ -29,6 +39,8 @@ export class Weather {
   amount = 0;
   private color: Vec3 = [1, 1, 1];
   private travelled: Vec3 = [0, 0, 0];
+  /** How the eye moves along those axes, in metres a second. */
+  private flow: Vec3 = [0, 0, 0];
   private last: Vec3 | null = null;
   private east: Vec3 = [1, 0, 0];
   private north: Vec3 = [0, 0, 1];
@@ -54,7 +66,9 @@ export class Weather {
       const box = this.kind ? BOX[this.kind] : 1;
       const axes = [this.east, up, this.north];
       axes.forEach((axis, i) => {
-        this.travelled[i] = (this.travelled[i] + dot(step, axis) * planet.meters) % box;
+        const moved = dot(step, axis) * planet.meters;
+        this.travelled[i] = (this.travelled[i] + moved) % box;
+        if (dt > 0) this.flow[i] += (moved / dt - this.flow[i]) * damp(14, dt);
       });
     }
     this.last = eye;
@@ -77,6 +91,7 @@ export class Weather {
     this.planet = null;
     this.amount = 0;
     this.kind = null;
+    this.flow = [0, 0, 0];
   }
 
   write(data: BlockData<typeof PlanetBlock.fields>, daylight: number) {
@@ -89,7 +104,8 @@ export class Weather {
       .vec('weatherColor', this.color, 1)
       .vec('weatherEye', this.travelled, 0)
       .vec('weatherEast', this.east, 0)
-      .vec('weatherNorth', this.north, 0);
+      .vec('weatherNorth', this.north, 0)
+      .vec('weatherFlow', this.flow, length(this.flow));
   }
 }
 
