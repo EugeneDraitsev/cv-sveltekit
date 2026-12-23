@@ -96,7 +96,7 @@
   .hud-anchor {
     --hud-ink: var(--color-identifier);
     --hud-accent: var(--color-primary);
-    --hud-glass: color-mix(in srgb, var(--color-base-100) 72%, transparent);
+    --hud-glass: color-mix(in srgb, var(--color-base-100) 90%, transparent);
     --hud-edge: color-mix(in srgb, var(--color-identifier) 16%, transparent);
     position: absolute;
     top: 0;
@@ -108,7 +108,7 @@
   .hud-anchor[data-on-dark='true'] {
     --hud-ink: #e9ecf6;
     --hud-accent: #ffd9a0;
-    --hud-glass: rgb(10 12 20 / 0.62);
+    --hud-glass: var(--glass-solid);
     --hud-edge: rgb(233 236 246 / 0.14);
   }
   .hud-anchor.visible {
@@ -189,7 +189,6 @@
     border-radius: 0.7rem;
     border: 1px solid var(--hud-edge);
     background: var(--hud-glass);
-    backdrop-filter: blur(14px) saturate(140%);
     box-shadow:
       0 10px 30px rgb(0 0 0 / 0.28),
       inset 0 1px 0 rgb(255 255 255 / 0.06);

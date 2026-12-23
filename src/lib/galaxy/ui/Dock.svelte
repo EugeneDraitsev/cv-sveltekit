@@ -7,8 +7,9 @@
     expanded,
     playing,
     tuneOpen,
-    systemsOpen = false,
+    mapOpen = false,
     busy,
+    destination = '',
     walking,
     canWalk = true,
     timeLapse,
@@ -16,7 +17,8 @@
     onExpand,
     onPlay,
     onTune,
-    onSystems,
+    onMap,
+    onHurry,
     onWalk,
     onTimeLapse,
   }: {
@@ -24,8 +26,11 @@
     expanded: boolean;
     playing: boolean;
     tuneOpen: boolean;
-    systemsOpen?: boolean;
+    mapOpen?: boolean;
+    /** A flight is under way… */
     busy: boolean;
+    /** …to here. */
+    destination?: string;
     walking: boolean;
     /** False over a giant: there is no ground to walk on. */
     canWalk?: boolean;
@@ -34,8 +39,9 @@
     onExpand: () => void;
     onPlay: () => void;
     onTune: () => void;
-    /** Open the list of star systems (galaxy view). */
-    onSystems?: () => void;
+    onMap: () => void;
+    /** Speed up the flight. */
+    onHurry: () => void;
     onWalk: () => void;
     onTimeLapse: () => void;
   } = $props();
@@ -53,79 +59,79 @@
       <Icon icon={expanded ? 'mdi:fullscreen-exit' : 'mdi:fullscreen'} width="18" height="18" />
       <span>{expanded ? 'Collapse' : 'Expand'}</span>
     </button>
-    {#if mode === 'planet'}
-      <span class="separator" aria-hidden="true"></span>
-      {#if canWalk}
-        <button
-          type="button"
-          onclick={onWalk}
-          disabled={busy}
-          aria-pressed={walking}
-          aria-label={walking ? 'Switch to flying' : 'Switch to walking'}
-          title={walking ? 'Fly (F)' : 'Walk (F)'}
-        >
-          <Icon icon={walking ? 'mdi:airplane' : 'mdi:walk'} width="18" height="18" />
-          <span>{walking ? 'Fly' : 'Walk'}</span>
-        </button>
-      {/if}
-      <button
-        type="button"
-        onclick={onTimeLapse}
-        disabled={busy}
-        aria-pressed={timeLapse}
-        aria-label={timeLapse ? 'Normal time' : 'Fast-forward the day'}
-        title="Time-lapse (T)"
-      >
-        <Icon icon="mdi:weather-sunset" width="18" height="18" />
-        <span>Time-lapse</span>
-        {#if timeLapse}<em>×40</em>{/if}
+    <span class="separator" aria-hidden="true"></span>
+    {#if busy}
+      <!-- Nothing else works in flight: say where it goes, offer to hurry. -->
+      <span class="bound" aria-hidden="true">{destination}</span>
+      <button type="button" class="hurry" onclick={onHurry} title="Fly faster (Space)">
+        <Icon icon="mdi:fast-forward" width="18" height="18" />
+        <span>Faster</span>
       </button>
     {:else}
-      <span class="separator" aria-hidden="true"></span>
       <button
         type="button"
-        onclick={onPlay}
-        disabled={busy}
-        aria-pressed={!playing}
-        aria-label={playing ? 'Pause animation' : 'Play animation'}
-        title={playing ? 'Pause' : 'Play'}
+        onclick={onMap}
+        aria-expanded={mapOpen}
+        aria-label="Star map"
+        title="Star map"
       >
-        <Icon
-          icon={playing
-            ? 'material-symbols:pause-circle-outline-rounded'
-            : 'material-symbols:play-circle-outline-rounded'}
-          width="20"
-          height="20"
-        />
-        <span>{playing ? 'Pause' : 'Play'}</span>
+        <Icon icon="mdi:star-four-points-outline" width="18" height="18" />
+        <span>Map</span>
       </button>
-    {/if}
-    {#if mode === 'galaxy'}
-      <span class="separator" aria-hidden="true"></span>
-      {#if onSystems}
+      {#if mode === 'planet'}
+        {#if canWalk}
+          <button
+            type="button"
+            onclick={onWalk}
+            aria-pressed={walking}
+            aria-label={walking ? 'Switch to flying' : 'Switch to walking'}
+            title={walking ? 'Fly (F)' : 'Walk (F)'}
+          >
+            <Icon icon={walking ? 'mdi:airplane' : 'mdi:walk'} width="18" height="18" />
+            <span>{walking ? 'Fly' : 'Walk'}</span>
+          </button>
+        {/if}
         <button
           type="button"
-          onclick={onSystems}
-          disabled={busy}
-          aria-expanded={systemsOpen}
-          aria-label="Star systems"
-          title="Star systems"
+          onclick={onTimeLapse}
+          aria-pressed={timeLapse}
+          aria-label={timeLapse ? 'Normal time' : 'Fast-forward the day'}
+          title="Time-lapse (T)"
         >
-          <Icon icon="mdi:star-four-points-outline" width="18" height="18" />
-          <span>Systems</span>
+          <Icon icon="mdi:weather-sunset" width="18" height="18" />
+          <span>Time-lapse</span>
+          {#if timeLapse}<em>×40</em>{/if}
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={onPlay}
+          aria-pressed={!playing}
+          aria-label={playing ? 'Pause animation' : 'Play animation'}
+          title={playing ? 'Pause' : 'Play'}
+        >
+          <Icon
+            icon={playing
+              ? 'material-symbols:pause-circle-outline-rounded'
+              : 'material-symbols:play-circle-outline-rounded'}
+            width="20"
+            height="20"
+          />
+          <span>{playing ? 'Pause' : 'Play'}</span>
         </button>
       {/if}
-      <button
-        type="button"
-        onclick={onTune}
-        disabled={busy}
-        aria-expanded={tuneOpen}
-        aria-label="Galaxy settings"
-        title="Tune"
-      >
-        <Icon icon="material-symbols:tune" width="18" height="18" />
-        <span>Tune</span>
-      </button>
+      {#if mode === 'galaxy'}
+        <button
+          type="button"
+          onclick={onTune}
+          aria-expanded={tuneOpen}
+          aria-label="Galaxy settings"
+          title="Tune"
+        >
+          <Icon icon="material-symbols:tune" width="18" height="18" />
+          <span>Tune</span>
+        </button>
+      {/if}
     {/if}
   </div>
 </div>
@@ -133,7 +139,7 @@
 <style>
   .dock-wrap {
     position: absolute;
-    bottom: 5.4rem;
+    bottom: var(--dock-bottom);
     left: 1rem;
     right: 1rem;
     z-index: 8;
@@ -142,14 +148,14 @@
     pointer-events: none;
     --dock-ink: var(--color-identifier);
     --dock-accent: var(--color-primary);
-    --dock-glass: color-mix(in srgb, var(--color-base-100) 70%, transparent);
+    --dock-glass: color-mix(in srgb, var(--color-base-100) 84%, transparent);
     --dock-edge: color-mix(in srgb, var(--color-identifier) 14%, transparent);
   }
   .on-dark {
-    --dock-ink: #e9ecf6;
-    --dock-accent: #ffd9a0;
-    --dock-glass: rgb(10 12 20 / 0.55);
-    --dock-edge: rgb(233 236 246 / 0.14);
+    --dock-ink: var(--glass-ink);
+    --dock-accent: var(--glass-accent);
+    --dock-glass: var(--glass);
+    --dock-edge: var(--glass-edge);
   }
   .dock {
     display: flex;
@@ -159,7 +165,6 @@
     border: 1px solid var(--dock-edge);
     border-radius: 999px;
     background: var(--dock-glass);
-    backdrop-filter: blur(16px) saturate(150%);
     box-shadow:
       0 10px 28px rgb(0 0 0 / 0.22),
       inset 0 1px 0 rgb(255 255 255 / 0.06);
@@ -228,6 +233,14 @@
     font-size: 0.66rem;
     opacity: 0.85;
   }
+  .bound {
+    padding-inline: 0.7rem 0.2rem;
+    font-size: 0.72rem;
+    color: color-mix(in srgb, var(--dock-ink) 70%, transparent);
+  }
+  .hurry {
+    color: var(--dock-accent);
+  }
   .separator {
     width: 1px;
     height: 14px;
@@ -246,6 +259,7 @@
       padding: 0.15rem;
     }
     .separator,
+    .bound,
     button span,
     button em {
       display: none;

@@ -231,9 +231,10 @@ class MeshBuilder {
       const p1 = ring(base, i + 1);
       const q0 = ring(top, i);
       const q1 = ring(top, i + 1);
-      this.flatTri(p0, q0, p1, part, sway);
-      this.flatTri(p1, q0, q1, part, sway);
-      this.flatTri(q0, apex, q1, part, sway);
+      // Wound so that the flat normals point out of the prism.
+      this.flatTri(p0, p1, q0, part, sway);
+      this.flatTri(p1, q1, q0, part, sway);
+      this.flatTri(q0, q1, apex, part, sway);
     }
   }
 

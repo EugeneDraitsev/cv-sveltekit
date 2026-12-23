@@ -28,7 +28,7 @@
   .instrument {
     position: absolute;
     left: 50%;
-    bottom: 8.6rem;
+    bottom: calc(var(--dock-bottom) + 3.2rem);
     transform: translateX(-50%);
     z-index: 4;
     display: flex;
@@ -38,8 +38,7 @@
     padding: 0.2rem 0.3rem;
     border: 1px solid rgb(233 236 246 / 0.12);
     border-radius: 999px;
-    background: rgb(10 12 20 / 0.5);
-    backdrop-filter: blur(14px) saturate(150%);
+    background: var(--glass);
     color: #e9ecf6;
     font-size: 0.68rem;
     white-space: nowrap;

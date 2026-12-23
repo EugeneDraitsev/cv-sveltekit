@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PipelineDesc } from './backend';
 import { buildGlsl, buildWgsl } from './shader';
+import { squeezeShader, squeezeTemplates } from './squeeze';
 import { wgslToGlsl } from './wgsl-glsl';
 import * as space from '../engine/programs';
 import * as planet from '../engine/planetPrograms';
@@ -66,6 +67,29 @@ describe('every pipeline', () => {
       }
     },
   );
+});
+
+describe('squeezed shaders (what a build ships)', () => {
+  const bare = (code: string) => code.replace(/\/\/.*$/gm, '').replace(/\s+/g, '');
+
+  it('say the same as the sources', () => {
+    for (const desc of PROGRAMS) {
+      const squeezed = { ...desc, code: squeezeShader(desc.code) };
+      expect(squeezed.code.length).toBeLessThan(desc.code.length);
+      const [a, b] = [buildGlsl(desc), buildGlsl(squeezed)];
+      expect(bare(b.vertex)).toBe(bare(a.vertex));
+      expect(bare(b.fragment)).toBe(bare(a.fragment));
+      expect(bare(buildWgsl(squeezed))).toBe(bare(buildWgsl(desc)));
+    }
+  });
+
+  it('keep code that shares its line with a comment in a template', () => {
+    const code =
+      "const url = 'https://a.b'; // why\n    // gone\n\n  let x = `fn f() {\n    // gone\n    g();`;";
+    expect(squeezeTemplates(code)).toBe(
+      "const url = 'https://a.b'; // why\nlet x = `fn f() {\ng();`;",
+    );
+  });
 });
 
 describe('shader sources', () => {

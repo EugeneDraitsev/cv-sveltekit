@@ -71,6 +71,9 @@ export interface PatchNode {
   error: number;
   /** Mean terrain height over the node, in radii (0 until measured). */
   height: number;
+  /** Bounding sphere of the ground it carries: centre and radius. */
+  middle: Vec3;
+  bound: number;
   lastUsed: number;
 }
 
@@ -87,13 +90,16 @@ export interface QuadtreeOptions {
   errorTolerance?: number;
 }
 
-/** Mean height and geometric error of a node, in planet radii; see PlanetLayer. */
+/**
+ * Geometric error, mean height and span of heights (highest less lowest) of a
+ * node, in planet radii; see PlanetLayer.
+ */
 export type ErrorMeasure = (
   face: number,
   level: number,
   x: number,
   y: number,
-) => { error: number; height: number };
+) => { error: number; height: number; span: number };
 
 const nodeKey = (face: number, level: number, x: number, y: number) =>
   ((face * 32 + level) * 2 ** 22 + x) * 2 ** 22 + y;
@@ -144,8 +150,10 @@ export class Quadtree {
       const angle = Math.acos(
         Math.min(1, center[0] * corner[0] + center[1] * corner[1] + center[2] * corner[2]),
       );
-      const { error, height } =
-        this.measure && level >= 4 ? this.measure(face, level, x, y) : { error: 0, height: 0 };
+      const { error, height, span } =
+        this.measure && level >= 4
+          ? this.measure(face, level, x, y)
+          : { error: 0, height: 0, span: this.maxRelief };
       node = {
         key,
         face,
@@ -159,6 +167,10 @@ export class Quadtree {
         lastUsed: 0,
         error,
         height,
+        middle: [center[0] * (1 + height), center[1] * (1 + height), center[2] * (1 + height)],
+        // The span comes from a handful of samples: half as much again, plus
+        // the node's own size, holds everything between them.
+        bound: angle * 2.1 + span * 1.5,
       };
       this.nodes.set(key, node);
     }
