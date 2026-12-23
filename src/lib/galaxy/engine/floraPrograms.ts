@@ -11,8 +11,9 @@ import FLORA from '../shaders/flora.wgsl?raw';
 const LIB = `${COMMON}\n${NOISE}\n${PLANET}\n${ATMOSPHERE}\n${SURFACE}\n${TERRAIN}\n${FLORA}`;
 
 /**
- * One instanced quad per layer covers that layer's region of the placement
- * atlas; each texel decides one plant.
+ * One quad covers a layer's region of the placement atlas; each texel decides
+ * one plant. Places are relative to the middle of the grid, not to the eye,
+ * so a layer is only placed again when the camera enters another cell.
  */
 export const floraPlacementProgram = (): PipelineDesc => ({
   label: 'flora placement',
@@ -20,7 +21,7 @@ export const floraPlacementProgram = (): PipelineDesc => ({
 fn vs(vsIn: VertexIn) -> Varyings {
   var o: Varyings;
   var corners: array<vec2f, 6> = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
-  let layer: i32 = i32(vsIn.instanceIndex);
+  let layer: i32 = i32(draw.layer.x);
   let a: vec4f = fl.layerA[layer];
   let texel: vec2f = a.xy + corners[vsIn.vertexIndex] * a.z;
   o.position = vec4f(uvToNdc(texel / fl.params.w), 0.0, 1.0);
@@ -33,7 +34,6 @@ fn fs(fsIn: Varyings) -> FragOut {
   let a: vec4f = fl.layerA[layer];
   let b: vec4f = fl.layerB[layer];
   let c: vec4f = fl.layerC[layer];
-  let d: vec4f = fl.layerD[layer];
   let cell: vec2f = floor(fsIn.position.xy) - a.xy;
   let halfGrid: f32 = floor(a.z * 0.5);
   let iu: f32 = b.x - halfGrid + cell.x;
@@ -71,10 +71,18 @@ fn fs(fsIn: Varyings) -> FragOut {
   if (pl.clip.w > 0.5 && h < 0.0) {
     present = 0.0;
   }
-  let rel: vec3f = c.xyz * h + delta * (1.0 + h) + d.xyz;
-  // Shrink plants toward the edge of the grid instead of popping them.
-  let fade: f32 = 1.0 - smoothstep(d.w * 0.72, d.w, length(rel));
-  let size: f32 = mix(fm.scale.x, fm.scale.y, jitter.w) * (0.8 + 0.25 * min(grove, 1.0)) * present * fade;
+  if (present > 0.5 && kind != 30) {
+    // Nothing roots on a wall; what people built stood on level ground.
+    let reach: f32 = 3.0 / meters;
+    let side: vec3f = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
+    let hs: f32 = terrainHeight(row, planet, normalize(n + side * reach), i32(fl.params.z));
+    let ht: f32 = terrainHeight(row, planet, normalize(n + cross(n, side) * reach), i32(fl.params.z));
+    let steep: f32 = length(vec2f(hs - h, ht - h)) / reach;
+    let limit: f32 = select(select(1.0, 1.5, isStone(kind)), 0.3, kind == 31 || kind == 32);
+    present = select(0.0, 1.0, steep < limit * (0.8 + jitter.w * 0.4));
+  }
+  let rel: vec3f = c.xyz * h + delta * (1.0 + h);
+  let size: f32 = mix(fm.scale.x, fm.scale.y, jitter.w) * (0.8 + 0.25 * min(grove, 1.0)) * present;
   o.color0 = vec4f(rel, size);
   // Every plant differs a little: some olive or sun-bleached, slightly muted
   // overall so whole forests do not read as one flat saturated green.
@@ -86,6 +94,7 @@ fn fs(fsIn: Varyings) -> FragOut {
   uniforms: [
     { name: 'pl', block: PlanetBlock },
     { name: 'fl', block: FloraBlock },
+    { name: 'draw', block: FloraDrawBlock },
   ],
   textures: [{ name: 'planetTex', kind: 'unfilterable' }],
   varyings: [{ name: 'layer', type: 'f32', flat: true }],
@@ -118,8 +127,12 @@ fn floraPoint(vsIn: VertexIn) -> FloraPoint {
   let g: i32 = i32(a.z);
   let index: i32 = i32(vsIn.instanceIndex);
   let texel: vec2i = vec2i(i32(a.x) + index % g, i32(a.y) + index / g);
-  let place: vec4f = textureLoad(placeA, texel, 0);
+  let stored: vec4f = textureLoad(placeA, texel, 0);
   let look: vec4f = textureLoad(placeB, texel, 0);
+  let d: vec4f = fl.layerD[layer];
+  // Shrink plants toward the edge of the grid instead of popping them.
+  let at: vec3f = stored.xyz + d.xyz;
+  let place: vec4f = vec4f(at, stored.w * (1.0 - smoothstep(d.w * 0.72, d.w, length(at))));
   t.present = select(0.0, 1.0, place.w > 0.0001);
   let up: vec3f = normalize(pl.eye.xyz + place.xyz);
   let refAxis: vec3f = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(up.y) > 0.9);
@@ -133,7 +146,7 @@ fn floraPoint(vsIn: VertexIn) -> FloraPoint {
   var local: vec3f = vsIn.pos;
   // Wind bends the upper parts; trees sway gently, grass a lot.
   let sway: f32 = vsIn.extra.y;
-  let wind: f32 = windOffset(place.xyz, sway, look.w) * select(0.08, 0.22, i32(a.w) < 0);
+  let wind: f32 = windOffset(up, sway, look.w) * select(0.08, 0.22, i32(a.w) < 0);
   local = local + vec3f(wind, 0.0, wind * 0.4) * max(local.y, 0.0);
   t.rel = place.xyz + (east * local.x + up * local.y + north * local.z) * k;
   t.nrm = normalize(east * vsIn.nrm.x + up * vsIn.nrm.y + north * vsIn.nrm.z);
@@ -160,7 +173,8 @@ fn fs(fsIn: Varyings) -> FragOut {
   let row: i32 = i32(pl.info.x);
   let air: Air = loadAir(row);
   let part: f32 = fsIn.info.x;
-  let kind: i32 = i32(fsIn.info.z);
+  // Rounded: interpolation may leave a whole number a hair short of itself.
+  let kind: i32 = i32(fsIn.info.z + 0.5);
   let up: vec3f = normalize(pl.eye.xyz + fsIn.rel);
   let sun: vec3f = pl.sun0.xyz;
   let p: vec3f = pl.eye.xyz + fsIn.rel;
@@ -186,7 +200,12 @@ fn fs(fsIn: Varyings) -> FragOut {
       albedo = mix(vec3f(0.95, 0.85, 0.2), mix(vec3f(0.85, 0.25, 0.4), vec3f(0.55, 0.45, 0.95), step(0.5, grain)), step(0.33, grain));
     }
   } else {
-    emission = fsIn.tint * 2.2;
+    // Bells and crystals carry far more glowing surface than a bud does; the
+    // facets turned to the eye shine brightest.
+    let broad: bool = kind == 15 || kind == 28 || kind == 34;
+    let facing: f32 = abs(dot(normal, viewDir));
+    let deep: vec3f = fsIn.tint * fsIn.tint / max(max(fsIn.tint.r, max(fsIn.tint.g, fsIn.tint.b)), 0.05);
+    emission = select(fsIn.tint * 1.7, deep * (0.12 + 0.55 * facing * facing), broad);
     albedo = fsIn.tint * 0.4;
   }
   let ndl: f32 = max(dot(normal, sun), 0.0);

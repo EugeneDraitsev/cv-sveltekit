@@ -59,7 +59,9 @@ export type ToEngine =
   | { type: 'wheel'; x: number; y: number; delta: number }
   | { type: 'key'; phase: 'down' | 'up'; code: string; shift: boolean }
   | { type: 'touchFlight'; input: TouchFlight }
-  | { type: 'command'; action: 'back' | 'activateHover' | 'reset' | 'timeLapse' }
+  /** 'hurry' speeds up the flight under way. */
+  | { type: 'command'; action: 'back' | 'activateHover' | 'reset' | 'timeLapse' | 'hurry' }
+  /** Fly somewhere from anywhere, over as many flights as it takes. */
   | { type: 'goto'; target: 'galaxy' | 'system' | 'planet'; index: number; instant?: boolean }
   /** Ask for the list of marked star systems (a keyboard-friendly way in). */
   | { type: 'catalog' };
@@ -76,13 +78,34 @@ export interface HudInfo {
   actionable: boolean;
 }
 
-export interface SystemSummary {
+/** Where a planet's name goes in the system view, in canvas pixels. */
+export interface PlanetLabel {
+  index: number;
+  x: number;
+  y: number;
+}
+
+/** One entry in the list of star systems. */
+export interface CatalogEntry {
   name: string;
   subtitle: string;
-  planets: { name: string; label: string }[];
+  /** CSS colour of its star. */
+  tint: string;
+  /** A black hole or a pulsar. */
+  special: boolean;
+}
+
+export interface SystemSummary {
+  /** Position in the catalogue. */
+  index: number;
+  name: string;
+  subtitle: string;
+  tint: string;
+  planets: { name: string; label: string; tint: string }[];
 }
 
 export interface PlanetSummary {
+  index: number;
   name: string;
   label: string;
   biomes: number;
@@ -115,7 +138,8 @@ export type FromEngine =
    */
   | { type: 'error'; message: string; retry?: 'webgl' | 'restart' }
   | { type: 'hud'; hud: HudInfo }
-  | { type: 'catalog'; systems: { name: string; subtitle: string }[] }
+  | { type: 'catalog'; systems: CatalogEntry[] }
+  | { type: 'labels'; labels: PlanetLabel[] }
   | {
       type: 'state';
       mode: Mode;

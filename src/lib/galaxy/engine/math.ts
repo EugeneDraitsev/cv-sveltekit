@@ -141,6 +141,9 @@ export function quatFromView(forward: Vec3, up: Vec3): Quat {
 /** Dot product of two quaternions. */
 export const quatDot = (a: Quat, b: Quat) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 
+/** The inverse rotation of a unit quaternion. */
+export const quatConj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+
 /** The same rotation with the opposite sign. */
 export const quatNeg = (q: Quat): Quat => [-q[0], -q[1], -q[2], -q[3]];
 

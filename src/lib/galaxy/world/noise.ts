@@ -89,12 +89,25 @@ export function ridged(x: number, y: number, z: number, octaves: number): number
   return sum;
 }
 
+/** Hash of one integer cell, 0..1; the x of rand3() in WGSL. */
+export function rand(ix: number, iy: number, iz: number): number {
+  pcg3((ix + 7919) | 0, (iy + 7919) | 0, (iz + 7919) | 0);
+  return (hx[0] & 65535) / 65535;
+}
+
 /** Nearest feature distance and the hash of its cell; see cellular() in WGSL. */
 export function cellular(x: number, y: number, z: number): [number, number] {
+  const [dist, , id] = cellularEdge(x, y, z);
+  return [dist, id];
+}
+
+/** Nearest feature: distance, distance to the cell's border, hash of the cell. */
+export function cellularEdge(x: number, y: number, z: number): [number, number, number] {
   const cx = Math.floor(x);
   const cy = Math.floor(y);
   const cz = Math.floor(z);
   let best = 9;
+  let next = 9;
   let id = 0;
   for (let dz = -1; dz <= 1; dz++) {
     for (let dy = -1; dy <= 1; dy++) {
@@ -111,11 +124,14 @@ export function cellular(x: number, y: number, z: number): [number, number] {
         const pz = iz + 0.15 + rz * 0.7 - z;
         const dist = Math.sqrt(px * px + py * py + pz * pz);
         if (dist < best) {
+          next = best;
           best = dist;
           id = rx;
+        } else if (dist < next) {
+          next = dist;
         }
       }
     }
   }
-  return [best, id];
+  return [best, next - best, id];
 }

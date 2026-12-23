@@ -122,7 +122,7 @@ fn shadeLiquid(row: i32, planet: Planet, n: vec3f, h: f32, viewDir: vec3f, dist:
 // at night, brighter under a high, full moon.
 fn nightAmbient(up: vec3f) -> vec3f {
   let moon: f32 = pl.moon.w * smoothstep(-0.05, 0.25, dot(up, pl.moon.xyz));
-  return vec3f(0.02, 0.028, 0.05) + vec3f(0.05, 0.066, 0.105) * moon;
+  return vec3f(0.02, 0.028, 0.05) + vec3f(0.05, 0.066, 0.105) * moon + pl.aurora.rgb * (pl.aurora.w * 0.022);
 }
 
 // ─── Sun shadows: two orthographic cascades around the eye ─────────────────

@@ -119,6 +119,179 @@ fn shadeStar(i: i32, rd: vec3f, t: f32) -> vec3f {
   return warm * limb * gran * (1.0 - spots * 0.75) * 3.2;
 }
 
+// A black hole and its disk of falling gas. Light is traced through the bent
+// space around it (Schwarzschild, lengths in horizon radii), so the far side
+// of the disk shows over and under the shadow. Returns premultiplied light.
+fn blackHole(i: i32, rd: vec3f) -> vec4f {
+  let center: vec3f = sys.stars[i].xyz;
+  // The star's radius is that of the shadow, 2.6 horizon radii.
+  let horizon: f32 = sys.stars[i].w / 2.6;
+  let along: f32 = dot(center, rd);
+  let miss: f32 = length(center - rd * along) / horizon;
+  let far: f32 = length(center) / horizon;
+  if (miss > 15.0 || (along < 0.0 && far > 15.0)) {
+    return vec4f(0.0);
+  }
+  var pos: vec3f = (rd * max(along - 17.0 * horizon, 0.0) - center) / horizon;
+  var vel: vec3f = rd;
+  let turn: vec3f = cross(pos, vel);
+  let spin: f32 = dot(turn, turn);
+  let axis: vec3f = normalize(vec3f(0.26, 0.93, 0.18));
+  let u: vec3f = normalize(cross(axis, vec3f(0.0, 0.0, 1.0)));
+  let v: vec3f = cross(axis, u);
+  var light: vec3f = vec3f(0.0);
+  var clear: f32 = 1.0;
+  for (var k: i32 = 0; k < 72; k = k + 1) {
+    let r: f32 = length(pos);
+    if (r < 1.02) {
+      clear = 0.0;
+      break;
+    }
+    if (r > 18.0 && dot(pos, vel) > 0.0) {
+      break;
+    }
+    let dt: f32 = clamp(r * 0.13, 0.06, 1.6);
+    vel = vel - pos * (1.5 * spin / pow(r, 5.0) * dt);
+    let next: vec3f = pos + vel * dt;
+    let h0: f32 = dot(pos, axis);
+    let h1: f32 = dot(next, axis);
+    if (h0 * h1 < 0.0) {
+      let q: vec3f = mix(pos, next, h0 / (h0 - h1));
+      let ring: f32 = length(q);
+      let density: f32 = smoothstep(2.6, 3.4, ring) * (1.0 - smoothstep(6.5, 12.5, ring));
+      if (density > 0.0) {
+        // Gas shears round the hole: noise on a spiral that turns with time.
+        let phi: f32 = atan2(dot(q, v), dot(q, u));
+        let orbit: f32 = phi + sys.viewport.z * 0.9 / pow(ring * 0.4, 1.5) + ring * 0.55;
+        let swirl: vec3f = vec3f(cos(orbit) * 2.6, sin(orbit) * 2.6, ring * 2.7);
+        let clumps: f32 = 0.35 + 1.1 * smoothstep(0.25, 0.8, 0.5 + fbm(swirl, 3) * 1.1);
+        // The side coming toward the eye is brighter and bluer.
+        let motion: vec3f = normalize(cross(axis, q)) / sqrt(max(ring - 1.0, 0.5));
+        let doppler: f32 = pow(1.0 / max(1.0 + dot(motion, normalize(vel)) * 0.62, 0.3), 3.0);
+        let heat: f32 = clamp((9.5 - ring) / 7.0, 0.0, 1.0);
+        let hue: vec3f = mix(vec3f(1.0, 0.24, 0.05), vec3f(1.0, 0.80, 0.55), heat) * mix(vec3f(1.15, 0.9, 0.75), vec3f(0.8, 0.95, 1.3), smoothstep(0.6, 1.8, doppler));
+        light = light + hue * (density * clumps * doppler * clear * (0.24 + heat * heat * 0.85));
+        clear = clear * (1.0 - min(density * clumps, 0.92));
+      }
+    }
+    pos = next;
+  }
+  let edge: f32 = 1.0 - smoothstep(12.5, 15.0, miss);
+  return vec4f(light, 1.0 - clear) * edge;
+}
+
+// The two beams of a pulsar sweeping round, seen as thin cones of light.
+fn pulsarBeams(i: i32, rd: vec3f, limit: f32) -> vec3f {
+  let center: vec3f = sys.stars[i].xyz;
+  let radius: f32 = sys.stars[i].w;
+  let a: f32 = sys.viewport.z * 1.1;
+  let axis: vec3f = normalize(vec3f(cos(a) * 0.62, 0.72, sin(a) * 0.62));
+  // Closest approach of the view ray and the beams' axis.
+  let c: f32 = dot(rd, axis);
+  let det: f32 = max(1.0 - c * c, 0.0001);
+  let q: f32 = dot(center, axis);
+  let p: f32 = dot(center, rd);
+  let t: f32 = clamp((p - q * c) / det, 0.0, limit);
+  let s: f32 = dot(rd * t - center, axis);
+  let d: f32 = length(rd * t - center - axis * s);
+  let width: f32 = radius * 0.13 + abs(s) * 0.021;
+  let falloff: f32 = exp(-abs(s) / (radius * 22.0)) * radius / (width * 7.0);
+  // Fine rays inside the beam, and more light looking down it.
+  return starLight(i) * exp(-d * d / (width * width)) * falloff * (0.45 + 0.8 * abs(c)) * (0.75 + 0.35 * gnoise(vec3f(abs(s) / radius * 0.8 - sys.viewport.z * 3.0, 1.7, 2.3))) * 0.5;
+}
+
+fn cometTail(rd: vec3f, limit: f32, tail: vec4f, start: f32, spread: f32, tint: vec3f) -> vec3f {
+  let head: vec3f = sys.comet.xyz;
+  let c: f32 = dot(rd, tail.xyz);
+  let det: f32 = max(1.0 - c * c, 0.0001);
+  let q: f32 = dot(head, tail.xyz);
+  let p: f32 = dot(head, rd);
+  // Closest point on the tail's axis, kept on the tail.
+  let s: f32 = clamp((p * c - q) / det, 0.0, tail.w);
+  let axisPoint: vec3f = head + tail.xyz * s;
+  let t: f32 = dot(axisPoint, rd);
+  if (t <= 0.0 || t > limit) {
+    return vec3f(0.0);
+  }
+  let d: f32 = length(axisPoint - rd * t);
+  let width: f32 = start + s * spread;
+  let x: f32 = s / tail.w;
+  let wisps: f32 = 0.75 + 0.5 * gnoise(vec3f(x * 9.0 - sys.viewport.z * 0.25, d / width * 2.2, 4.0));
+  return tint * exp(-d * d / (width * width)) * (1.0 - x) * (1.0 - x) * smoothstep(0.0, 0.03, x) * wisps * start / width * 1.6;
+}
+
+// The comet: a bright coma, a straight blue ion tail and a broad curved dust
+// tail, both pointing away from the star.
+fn cometLight(rd: vec3f, limit: f32) -> vec3f {
+  let size: f32 = sys.comet.w;
+  if (size <= 0.0) {
+    return vec3f(0.0);
+  }
+  let head: vec3f = sys.comet.xyz;
+  let along: f32 = dot(head, rd);
+  var light: vec3f = vec3f(0.0);
+  if (along > 0.0 && along < limit) {
+    let d: f32 = length(head - rd * along);
+    let pixel: f32 = along * pixelAngle();
+    let core: f32 = size * 0.16 + pixel;
+    light = vec3f(0.75, 1.0, 0.92) * (exp(-d * d / (core * core)) * 2.2 + exp(-d / size) * 0.4);
+  }
+  return light + cometTail(rd, limit, sys.cometIon, size * 0.35, 0.05, vec3f(0.28, 0.62, 1.0)) * 0.6
+    + cometTail(rd, limit, sys.cometDust, size * 0.6, 0.17, vec3f(1.0, 0.78, 0.5)) * 0.4;
+}
+
+// The asteroid belt: a faint band of dust and two layers of single rocks.
+fn beltLight(rd: vec3f, limit: f32) -> vec4f {
+  if (sys.beltColor.w <= 0.0 || abs(rd.y) < 0.0001) {
+    return vec4f(0.0);
+  }
+  let t: f32 = sys.origin.y / rd.y;
+  if (t <= 0.0 || t > limit) {
+    return vec4f(0.0);
+  }
+  let q: vec3f = rd * t - sys.origin.xyz;
+  let r: f32 = length(q.xz);
+  let x: f32 = (r - sys.belt.x) / (sys.belt.y - sys.belt.x);
+  if (x <= 0.0 || x >= 1.0) {
+    return vec4f(0.0);
+  }
+  let profile: f32 = smoothstep(0.0, 0.3, x) * (1.0 - smoothstep(0.65, 1.0, x));
+  let turn: f32 = atan2(q.z, q.x) / TAU + 0.5;
+  let pixel: f32 = t * pixelAngle() / max(abs(rd.y), 0.15);
+  let lit: vec3f = sys.beltColor.rgb * starLight(0);
+  var light: vec3f = lit * profile * (0.045 + 0.05 * fbm(vec3f(q.x * 0.5, q.z * 0.5, 2.0), 3));
+  var cover: f32 = profile * 0.06;
+  for (var k: i32 = 0; k < 3; k = k + 1) {
+    // Rings of cells, each a little faster than the one outside it.
+    let cells: f32 = sys.belt.z * (1.0 + f32(k) * 0.63);
+    let cell: f32 = TAU * sys.belt.x / cells;
+    let ring: f32 = floor(r / cell);
+    let u: f32 = fract(turn - sys.belt.w * (1.0 + 0.25 * sin(ring * 1.7)) + hash21(vec2f(ring, f32(k)))) * cells;
+    let h: vec3f = hash33(vec3f(floor(u), ring, f32(k) * 17.0 + 3.0));
+    let offset: vec2f = vec2f(fract(u), fract(r / cell)) - vec2f(0.25) - h.xy * 0.5;
+    let size: f32 = 0.018 + 0.085 * pow(h.z, 5.0);
+    let soft: f32 = sqrt(size * size + pixel * pixel * 0.7);
+    let d: f32 = length(offset) * cell / soft;
+    let rock: f32 = exp(-d * d * 1.6) * (size * size) / (soft * soft) * profile * sys.beltColor.w;
+    light = light + lit * rock * (0.7 + 0.9 * h.x) * 1.5;
+    cover = max(cover, rock);
+  }
+  return vec4f(light, min(cover, 1.0));
+}
+
+// Curtains of light round the magnetic poles, on the night side of planet i.
+fn auroraFromOrbit(i: i32, n: vec3f, night: f32, footprint: f32) -> vec3f {
+  let strength: f32 = sys.planetInfo[i].w;
+  if (strength <= 0.0 || night <= 0.0) {
+    return vec3f(0.0);
+  }
+  let wave: f32 = gnoise(vec3f(n.x * 3.0, n.z * 3.0, sys.viewport.z * 0.06)) * 0.09;
+  let lat: f32 = abs(n.y) - 0.86 + wave;
+  let oval: f32 = exp(-lat * lat * 900.0) + exp(-lat * lat * 90.0) * 0.3;
+  let rays: f32 = 0.7 + 0.6 * gnoise(vec3f(n.x * 34.0, n.z * 34.0, sys.viewport.z * 0.25)) * (1.0 - smoothstep(0.004, 0.02, footprint));
+  return mix(vec3f(0.12, 1.0, 0.5), vec3f(0.65, 0.25, 1.0), smoothstep(-0.03, 0.05, lat)) * oval * rays * night * strength * 0.9;
+}
+
 // Corona, streamers and glare around each star.
 fn starGlow(rd: vec3f, limit: f32) -> vec3f {
   var glow: vec3f = vec3f(0.0);
@@ -129,12 +302,23 @@ fn starGlow(rd: vec3f, limit: f32) -> vec3f {
     let center: vec3f = sys.stars[i].xyz;
     let radius: f32 = sys.stars[i].w;
     let along: f32 = dot(center, rd);
+    if (sys.starColor[i].w > 1.5) {
+      glow = glow + pulsarBeams(i, rd, limit);
+    }
     if (along <= 0.0 || along - radius > limit) {
       continue;
     }
     let offset: vec3f = rd * along - center;
     let d: f32 = length(offset) / radius;
     let pixel: f32 = along * pixelAngle() / radius;
+    if (sys.starColor[i].w > 0.5 && sys.starColor[i].w < 1.5) {
+      // A black hole has no corona, only the glare of its disk; from far away
+      // it is the same point of light as any star.
+      let far: f32 = smoothstep(0.1, 0.8, pixel);
+      let foot: f32 = 1.0 + pixel * pixel * 3.0;
+      glow = glow + starLight(i) * (exp(-d * d / foot * 1.6) / foot * 6.0 * far);
+      continue;
+    }
     // Sub-pixel stars become an energy-preserving point, matching the
     // galaxy star splat they replace during the approach.
     let size: f32 = sqrt(1.0 + pixel * pixel * 3.0);
@@ -208,6 +392,9 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
   for (var i: i32 = 0; i < 2; i = i + 1) {
     if (i >= i32(sys.counts.x)) {
       break;
+    }
+    if (sys.starColor[i].w > 0.5 && sys.starColor[i].w < 1.5) {
+      continue;
     }
     let s: vec2f = traceSphere(sys.stars[i].xyz, sys.stars[i].w, rd);
     if (s.x > 0.0 && s.x < hit.t) {
@@ -336,6 +523,7 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
     // A faint fill (reflected starlight, the galaxy) keeps night sides from
     // reading as holes in space.
     var surface: vec3f = albedo * light * 1.6 + emission * night + albedo * vec3f(0.028, 0.032, 0.042);
+    surface = surface + auroraFromOrbit(i, n, night, footprint);
     // Atmosphere in planet-local units.
     if (air.density > 0.0) {
       let ro: vec3f = -center / radius;
@@ -438,6 +626,15 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
     color = color * mix(vec3f(1.0), sc.transmittance, alpha) + sc.light;
   }
 
-  color = color + starGlow(rd, hit.t) + orbitLines(rd, hit.t) * (1.0 - alpha);
+  // The belt lies in the orbital plane, in front of the hit or hidden by it.
+  let belt: vec4f = beltLight(rd, hit.t);
+  color = color * (1.0 - belt.a) + belt.rgb;
+  alpha = alpha + belt.a * (1.0 - alpha);
+  if (sys.starColor[0].w > 0.5 && sys.starColor[0].w < 1.5 && dot(sys.stars[0].xyz, rd) < hit.t) {
+    let hole: vec4f = blackHole(0, rd);
+    color = color * (1.0 - hole.a) + hole.rgb;
+    alpha = alpha + hole.a * (1.0 - alpha);
+  }
+  color = color + starGlow(rd, hit.t) + cometLight(rd, hit.t) + orbitLines(rd, hit.t) * (1.0 - alpha);
   return vec4f(color, alpha);
 }

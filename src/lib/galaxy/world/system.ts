@@ -9,9 +9,12 @@ import { chance, mulberry32, pick, pickWeighted, range, rangeInt, type Rng } fro
 import { hexToRgb, jitterColor, kelvinRgb, mixRgb, type Rgb } from './color';
 
 export type StarClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
+/** What sits at the centre: an ordinary star or something stranger. */
+export type StarKind = 'star' | 'blackhole' | 'pulsar';
 
 export interface StarData {
   name: string;
+  kind: StarKind;
   cls: StarClass;
   temperature: number;
   /** Visual radius in system units. */
@@ -113,6 +116,32 @@ export interface PlanetData {
   rings: RingData | null;
   /** Average colour from orbit, used for markers and labels. */
   tint: Rgb;
+  /** Strength of the polar lights, 0 (none) to 1. */
+  aurora: number;
+}
+
+/** A ring of asteroids between two orbits. */
+export interface BeltData {
+  inner: number;
+  outer: number;
+  color: Rgb;
+  /** Rocks around one ring of cells. */
+  cells: number;
+  speed: number;
+}
+
+/** A comet on a long ellipse around the star. */
+export interface CometData {
+  /** Semi-major axis and eccentricity. */
+  axis: number;
+  eccentricity: number;
+  /** Seconds per orbit, mean anomaly at the start and tilt of the orbit. */
+  period: number;
+  phase: number;
+  inclination: number;
+  /** Direction of the closest approach in the orbital plane. */
+  turn: number;
+  size: number;
 }
 
 export interface StarSystemData {
@@ -121,6 +150,8 @@ export interface StarSystemData {
   subtitle: string;
   stars: StarData[];
   planets: PlanetData[];
+  belt: BeltData | null;
+  comet: CometData | null;
   /** Outer edge of the system in system units. */
   extent: number;
 }
@@ -215,6 +246,7 @@ function makeStar(rng: Rng, name: string, companion: boolean): StarData {
   const temperature = range(rng, s.t[0], s.t[1]);
   return {
     name,
+    kind: 'star',
     cls: s.cls,
     temperature,
     radius: range(rng, s.r[0], s.r[1]) * (companion ? 0.55 : 1),
@@ -415,7 +447,83 @@ function generatePlanet(
     moons,
     rings,
     tint: avg as Rgb,
+    // Polar lights need air to glow in; cold worlds and giants show them best.
+    aurora:
+      air < 0.05
+        ? 0
+        : Math.min(
+            1,
+            (giant ? 0.7 : 0.35 + (1 - temperature) * 0.5) * (0.5 + (offset[0] % 1) ** 2),
+          ),
   };
+}
+
+/**
+ * The rarer sights of a system: black holes, pulsars, belts and comets. They
+ * draw from a random stream of their own, so the planets of a seed stay the
+ * same with or without them.
+ */
+function addWonders(seed: number, system: StarSystemData) {
+  const rng = mulberry32(Math.imul(seed, 668265263) ^ 0x2545f491);
+  const primary = system.stars[0];
+  const roll = rng();
+  if (roll < 0.07) {
+    primary.kind = 'blackhole';
+    primary.color = [1, 0.72, 0.46];
+    primary.luminosity = 1.15;
+  } else if (roll < 0.13) {
+    primary.kind = 'pulsar';
+    primary.radius = Math.min(primary.radius, 1.5);
+    primary.color = [0.62, 0.8, 1];
+    primary.luminosity = 1.2;
+  }
+  // A belt fits where two orbits leave room for one.
+  if (chance(rng, 0.5)) {
+    let best = 0;
+    for (let i = 0; i + 1 < system.planets.length; i++) {
+      const a = system.planets[i];
+      const b = system.planets[i + 1];
+      const reach = (p: PlanetData) =>
+        Math.max(p.radius * 1.6, p.moons.at(-1)?.orbit ?? 0, p.rings?.outer ?? 0);
+      const inner = a.orbit + reach(a) + 0.4;
+      const outer = b.orbit - reach(b) - 0.4;
+      if (outer - inner > Math.max(best, 1.4)) {
+        best = outer - inner;
+        const width = Math.min(best, range(rng, 2.2, 4.2));
+        const middle = (inner + outer) / 2;
+        system.belt = {
+          inner: middle - width / 2,
+          outer: middle + width / 2,
+          color: pick(rng, [0x9a8a78, 0x8a8f9a, 0xa8785a, 0x7c8a86].map(hexToRgb)),
+          cells: Math.round(middle * range(rng, 15, 20)),
+          speed: 0.35 / Math.pow(middle, 1.5),
+        };
+      }
+    }
+  }
+  if (chance(rng, 0.55)) {
+    const nearest = primary.radius * 2 + range(rng, 2, 6);
+    const farthest = system.extent * range(rng, 0.9, 1.5);
+    const axis = (nearest + farthest) / 2;
+    system.comet = {
+      axis,
+      eccentricity: 1 - nearest / axis,
+      period: range(rng, 150, 260),
+      // Start on the way in, so a visitor sees the tail grow.
+      phase: range(rng, 0.72, 0.95) * Math.PI * 2,
+      inclination: range(rng, 0.12, 0.5) * (chance(rng, 0.5) ? 1 : -1),
+      turn: range(rng, 0, Math.PI * 2),
+      size: range(rng, 0.5, 0.95),
+    };
+  }
+  const { stars, planets } = system;
+  const heart =
+    primary.kind === 'blackhole'
+      ? 'Black hole'
+      : primary.kind === 'pulsar'
+        ? 'Pulsar'
+        : `${primary.cls}-class star`;
+  system.subtitle = `${heart}${stars.length > 1 ? ' · binary' : ''} · ${planets.length} planets`;
 }
 
 const cache = new Map<number, StarSystemData>();
@@ -459,14 +567,18 @@ export function generateSystem(seed: number): StarSystemData {
     stars.push(companion);
   }
   const extent = Math.max(orbit, stars.at(-1)!.orbit) + 4;
-  return {
+  const system: StarSystemData = {
     seed,
     name,
-    subtitle: `${primary.cls}-class star${stars.length > 1 ? ' · binary' : ''} · ${planetCount} planets`,
+    subtitle: '',
     stars,
     planets,
+    belt: null,
+    comet: null,
     extent,
   };
+  addWonders(seed, system);
+  return system;
 }
 
 export const ALL_BIOMES = BIOMES;

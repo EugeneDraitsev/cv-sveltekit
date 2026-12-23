@@ -106,6 +106,12 @@ fn topBiomes(row: i32, planet: Planet, climate: vec2f) -> vec3f {
   return vec3f(f32(bi), f32(si), best / total);
 }
 
+// Distance from the middle of the nearest hot spring, in its radii.
+fn poolRadius(p: vec3f) -> f32 {
+  let cell: vec2f = cellular(p * 2.6);
+  return (cell.x + gnoise(p * 6.0) * 0.05) / (0.24 + cell.y * 0.22);
+}
+
 // One relief style, roughly 0..1 (craters and canyons dip below zero).
 fn reliefShape(style: i32, n: vec3f, freq: f32, offset: vec3f, octaves: i32) -> f32 {
   let p: vec3f = n * (70.0 * freq) + offset;
@@ -154,7 +160,8 @@ fn reliefShape(style: i32, n: vec3f, freq: f32, offset: vec3f, octaves: i32) -> 
       let r: f32 = cell.x / radius;
       if (r < 1.6) {
         let bowl: f32 = (r * r - 1.0) * 0.55;
-        let rim: f32 = exp(-pow((r - 1.0) / 0.22, 2.0)) * 0.35;
+        let lip: f32 = (r - 1.0) / 0.22;
+        let rim: f32 = exp(-lip * lip) * 0.35;
         h = h + (min(bowl, 0.0) + rim) * amp * (1.0 - smoothstep(1.2, 1.6, r)) * step(0.35, cell.y);
       }
       scale = scale * 2.6;
@@ -175,6 +182,53 @@ fn reliefShape(style: i32, n: vec3f, freq: f32, offset: vec3f, octaves: i32) -> 
     let caldera: f32 = (1.0 - smoothstep(0.05, 0.18, r)) * 0.45 * cell.y;
     let flows: f32 = fbm(p * 1.1, octaves - 1) * 0.35;
     return 0.2 + cone * cone * 1.6 - caldera + flows;
+  }
+  if (style == 10) {
+    // Karst: steep-sided towers with rounded tops over a gentle valley floor.
+    let cell: vec2f = cellular(p * 2.8 + vec3f(gnoise(p * 1.6) * 0.3));
+    let r: f32 = (cell.x + gnoise(p * 12.0) * 0.05) / (0.3 + cell.y * 0.14);
+    let tower: f32 = (1.0 - smoothstep(0.66, 1.0, r)) * (1.0 - 0.18 * r * r);
+    let tall: f32 = 0.35 + 0.85 * fract(cell.y * 7.31);
+    return 0.12 + fbm(p * 0.6, octaves - 2) * 0.28 + tower * tall + fbm(p * 4.0, octaves - 3) * 0.05;
+  }
+  if (style == 11) {
+    // Terraces: soft hills cut into dozens of level steps along the contours.
+    let v: f32 = (0.5 + fbm(p * 0.8, min(octaves, 6) - 2)) * 34.0;
+    return (floor(v) + smoothstep(0.62, 1.0, fract(v))) / 34.0 + fbm(p * 3.0, 3) * 0.008;
+  }
+  if (style == 12) {
+    // Plates: a crust broken into slabs that settled at different heights.
+    let cell: vec3f = cellularEdge(p * 1.5);
+    let slab: f32 = floor(cell.z * 5.0) / 5.0;
+    let inside: f32 = smoothstep(0.02, 0.15, cell.y);
+    return 0.12 + fbm(p * 0.5, octaves - 2) * 0.3 + inside * (0.3 + slab * 0.7) + fbm(p * 3.0, octaves - 3) * 0.03;
+  }
+  if (style == 13) {
+    // Fins: parallel walls of rock, in groups, with sandy lanes between them.
+    let s: f32 = dot(p, normalize(vec3f(0.35, 0.2, 0.92))) * 3.6 + fbm(p * 0.4, 3) * 1.8;
+    let d: f32 = abs(fract(s) - 0.5) * 2.0;
+    let wall: f32 = 1.0 - smoothstep(0.24, 0.62, d + gnoise(p * 5.0) * 0.12);
+    let grouped: f32 = smoothstep(-0.18, 0.22, gnoise(p * 0.8));
+    return 0.15 + fbm(p * 0.6, octaves - 2) * 0.3 + wall * grouped * (0.75 + 0.5 * gnoise(p * 1.9)) + fbm(p * 4.0, octaves - 3) * 0.04;
+  }
+  if (style == 14) {
+    // Pools: round basins with low rims. The prismatic ground colours the
+    // very same basins (see springRing in surface.wgsl).
+    let r: f32 = poolRadius(p);
+    let basin: f32 = 1.0 - smoothstep(0.62, 1.0, r);
+    let lip: f32 = (r - 1.08) / 0.16;
+    let rim: f32 = exp(-lip * lip);
+    return 0.45 + fbm(p * 0.5, min(octaves, 6) - 2) * 0.6 - basin * 0.16 + rim * 0.07;
+  }
+  if (style == 15) {
+    // Hopper crystals: stepped square pyramids, each cell its own height.
+    let q: vec3f = p * 1.35;
+    let cell: vec3f = floor(q);
+    let inner: vec3f = abs(q - cell - vec3f(0.5)) * 2.0;
+    let ring: f32 = max(inner.x, max(inner.y, inner.z)) * 7.0;
+    let stepped: f32 = (floor(ring) + smoothstep(0.7, 1.0, fract(ring))) / 7.0;
+    let tall: f32 = 0.25 + rand3(vec3i(cell)).x;
+    return 0.15 + fbm(p * 0.4, min(octaves, 6) - 2) * 0.4 + (1.0 - min(stepped, 1.0)) * tall;
   }
   // 9: glacial plates with crevasses.
   let base: f32 = 0.45 + fbm(p * 0.5, octaves - 2) * 0.5;

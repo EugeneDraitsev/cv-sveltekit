@@ -27,8 +27,24 @@ fn loadAir(row: i32) -> Air {
   return air;
 }
 
+// Mineral rings of a hot spring: deep blue in the middle, then turquoise,
+// green, yellow, orange and rust. `r` as in poolRadius (planet.wgsl).
+fn springRing(r: f32) -> vec3f {
+  var c: vec3f = mix(vec3f(0.01, 0.06, 0.34), vec3f(0.02, 0.36, 0.52), smoothstep(0.1, 0.5, r));
+  c = mix(c, vec3f(0.12, 0.55, 0.36), smoothstep(0.5, 0.66, r));
+  c = mix(c, vec3f(0.86, 0.68, 0.12), smoothstep(0.66, 0.8, r));
+  c = mix(c, vec3f(0.85, 0.3, 0.05), smoothstep(0.82, 0.98, r));
+  return mix(c, vec3f(0.42, 0.12, 0.05), smoothstep(1.0, 1.25, r));
+}
+
+// Thin-film colours of oxidised metal, running through the hues with `x`.
+fn thinFilm(x: f32) -> vec3f {
+  let c: vec3f = vec3f(0.5) + vec3f(0.5) * cos(6.2831853 * (vec3f(x) + vec3f(0.0, 0.36, 0.64)));
+  return mix(c * c, vec3f(0.42, 0.4, 0.5), 0.25) * 0.9;
+}
+
 // Ground colour of one biome at relative height `t` (0 valley … 1 peak).
-fn biomeGround(row: i32, index: i32, t: f32, slope: f32, wet: f32, detail: f32, climate: vec2f, n: vec3f, air: f32) -> Material {
+fn biomeGround(row: i32, index: i32, t: f32, slope: f32, wet: f32, detail: f32, climate: vec2f, n: vec3f, air: f32, chill: f32) -> Material {
   let low: vec3f = biomeColor(row, index, 2);
   let mid: vec3f = biomeColor(row, index, 3);
   let high: vec3f = biomeColor(row, index, 4);
@@ -52,11 +68,25 @@ fn biomeGround(row: i32, index: i32, t: f32, slope: f32, wet: f32, detail: f32, 
   let cliff: f32 = smoothstep(0.32, 0.62, slope + detail * 0.08);
   c = mix(c, rock, cliff);
   m.grass = m.grass * (1.0 - cliff);
-  // Snow on cold biomes, and on high ground anywhere temperate. Without an
+  if (material == 14) {
+    // From far away the rings blur into the colour of the ground around them.
+    let q: vec3f = n * (70.0 * biomeTexel(row, index, 0).w) + planetTexel(row, 0).xyz + vec3f(f32(index) * 13.1);
+    let seen: f32 = 1.0 - smoothstep(0.08, 0.3, length(fwidth(q * 2.6)));
+    let r: f32 = select(2.0, poolRadius(q), seen > 0.0);
+    let ring: f32 = (1.0 - smoothstep(1.15, 1.6, r + detail * 0.12)) * seen;
+    c = mix(c, springRing(r + detail * 0.06), ring);
+    m.roughness = mix(0.9, 0.12, (1.0 - smoothstep(0.55, 0.8, r)) * seen);
+    m.grass = m.grass * (1.0 - ring);
+  }
+  if (material == 15) {
+    c = mix(c, thinFilm(t * 2.6 + slope * 0.35 + detail * 0.3), 0.55);
+    m.roughness = 0.3;
+  }
+  // Snow on cold biomes, and above the snow line anywhere. Without an
   // atmosphere nothing falls: only a thin frost settles on the coldest ground.
   let snowfall: f32 = smoothstep(0.0, 0.05, air);
   var snow: f32 = (1.0 - smoothstep(info.z - 0.04, info.z + 0.04, climate.x)) * mix(0.45, 1.0, snowfall);
-  snow = max(snow, smoothstep(0.78, 0.95, t + (0.45 - climate.x) * 0.6 + detail * 0.1) * step(climate.x, 0.75) * snowfall);
+  snow = max(snow, smoothstep(0.88, 1.12, chill + detail * 0.12) * snowfall);
   snow = snow * (1.0 - smoothstep(0.45, 0.75, slope));
   if (material == 4 || material == 5) {
     snow = max(snow, 0.85);
@@ -104,8 +134,15 @@ fn surfaceMaterial(row: i32, planet: Planet, n: vec3f, h: f32, slope: f32, clima
   let meters: f32 = planetTexel(row, 2).y * 100000.0;
   let shore: f32 = select(0.0, 1.0 - smoothstep(0.0, 9.0 / meters, h), planet.water > 0.5 && planet.water < 1.5);
   let air: f32 = planetTexel(row, 5).w;
-  let a: Material = biomeGround(row, ia, h / ampA, slope, shore * 0.5, detail, climate, n, air);
-  let b: Material = biomeGround(row, ib, h / ampB, slope, shore * 0.5, detail, climate, n, air);
+  // How close the ground lies to the snow line: a matter of metres and of
+  // warmth, whatever the biome's own relief is.
+  let warmth: f32 = planetTexel(row, 13).x * 0.7 + climate.x * 0.5;
+  let chill: f32 = h * meters / mix(250.0, 2300.0, clamp(warmth, 0.0, 1.0));
+  // Low biomes on high ground keep their own colours: allow for the land
+  // they stand on.
+  let base: f32 = 260.0 / meters;
+  let a: Material = biomeGround(row, ia, h / (ampA + base), slope, shore * 0.5, detail, climate, n, air, chill);
+  let b: Material = biomeGround(row, ib, h / (ampB + base), slope, shore * 0.5, detail, climate, n, air, chill);
   let w: f32 = smoothstep(0.0, 1.0, top.z + (detail - 0.0) * 0.18);
   var m: Material;
   m.albedo = mix(b.albedo, a.albedo, w);
@@ -151,7 +188,7 @@ fn cloudDensity(n: vec3f, offset: vec3f, cover: f32, octaves: i32) -> f32 {
 
 // Flora kinds that form a canopy (see FLORA_KINDS in world/floraMeshes.ts).
 fn isTreeKind(kind: i32) -> bool {
-  return kind <= 6 || kind == 14 || kind == 21 || kind == 23 || kind == 24;
+  return kind <= 6 || kind == 14 || kind == 21 || kind == 23 || kind == 24 || kind == 26 || kind == 27 || kind == 28 || kind == 35;
 }
 
 // How densely trees cover a biome (0..1), for distant forest colouring.

@@ -39,6 +39,17 @@ export const FLORA_KINDS: FloraKind[] = [
   'blossom',
   'autumn',
   'flowers',
+  'bamboo',
+  'dragonTree',
+  'jellyTree',
+  'agave',
+  'floatRock',
+  'monolith',
+  'ruins',
+  'puffball',
+  'geode',
+  'horsetail',
+  'lavender',
 ];
 
 /** Typical spacing between instances in metres (drives the placement grid). */
@@ -69,6 +80,17 @@ export const FLORA_SPACING: Record<FloraKind, number> = {
   tendril: 10,
   basalt: 7,
   flowers: 1.4,
+  bamboo: 4.6,
+  dragonTree: 13,
+  jellyTree: 12,
+  agave: 3.4,
+  floatRock: 58,
+  monolith: 90,
+  ruins: 46,
+  puffball: 5,
+  geode: 9,
+  horsetail: 6.5,
+  lavender: 1.1,
 };
 
 class MeshBuilder {
@@ -711,6 +733,289 @@ const GENERATORS: Record<FloraKind, Generator> = {
       const top = add(base, [0, h, 0]);
       m.ribbon([base, top], [0.02, 0.02], [1, 0, 0], 1, (p) => p[1] * 2);
       m.blob(top, [0.09, 0.05, 0.09], 0.15, 2, () => 1, 0);
+    }
+  },
+  bamboo: (m, rng) => {
+    const h = 11;
+    const sway = byHeight(h, 1.6);
+    for (let i = 0; i < 5; i++) {
+      const base: V3 = [range(rng, -1.1, 1.1), -0.2, range(rng, -1.1, 1.1)];
+      const tall = h * range(rng, 0.65, 1);
+      const lean: V3 = [range(rng, -1.1, 1.1), tall, range(rng, -1.1, 1.1)];
+      const mid = add(base, [lean[0] * 0.3, tall * 0.55, lean[2] * 0.3]);
+      const top = add(base, lean);
+      m.cylinder(base, mid, 0.09, 0.075, 4, 1, sway);
+      m.cylinder(mid, top, 0.075, 0.02, 4, 1, sway);
+      // Sprays of long leaves in the upper half.
+      for (let k = 0; k < 6; k++) {
+        const t = 0.4 + (k / 6) * 0.6;
+        const at = add(base, [lean[0] * t * t, tall * t, lean[2] * t * t]);
+        const a = k * 2.4 + i;
+        const dir: V3 = [Math.cos(a), 0, Math.sin(a)];
+        m.ribbon(
+          [
+            at,
+            add(at, add(scale(dir, 0.8), [0, 0.15, 0])),
+            add(at, add(scale(dir, 1.7), [0, -0.5, 0])),
+          ],
+          [0.1, 0.5, 0.03],
+          cross(dir, [0, 1, 0]),
+          1,
+          () => 1,
+        );
+      }
+    }
+  },
+  dragonTree: (m, rng) => {
+    const h = 8;
+    const sway = byHeight(h, 3);
+    const fork: V3 = [0, h * 0.45, 0];
+    m.cylinder([0, -0.4, 0], fork, 0.62, 0.45, 8, 0, sway);
+    // Branches fan out twice and carry one dense, flat umbrella.
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + range(rng, -0.15, 0.15);
+      const mid: V3 = [Math.cos(a) * 1.5, h * 0.66, Math.sin(a) * 1.5];
+      m.cylinder(fork, mid, 0.26, 0.17, 5, 0, sway);
+      for (const spread of [-0.28, 0.28]) {
+        const end: V3 = [Math.cos(a + spread) * 3.1, h * 0.84, Math.sin(a + spread) * 3.1];
+        m.cylinder(mid, end, 0.15, 0.08, 4, 0, sway);
+      }
+    }
+    m.blob([0, h * 0.9, 0], [4.6, 1.15, 4.6], 0.07, 1, sway, 2);
+  },
+  jellyTree: (m, rng) => {
+    const h = 10;
+    const sway = byHeight(h, 1.4);
+    m.cylinder([0, -0.3, 0], [0.3, h * 0.8, 0], 0.3, 0.14, 6, 2, sway);
+    // The bell: a dome with a glowing hem and long trailing arms.
+    const rings = [
+      [0.05, 1.02],
+      [1.5, 0.95],
+      [2.6, 0.84],
+      [3.2, 0.68],
+    ];
+    const sides = 12;
+    const at = (ring: number[], i: number): V3 => {
+      const a = (i / sides) * Math.PI * 2;
+      const scallop = ring === rings[3] ? 1 + 0.06 * Math.cos(a * 6) : 1;
+      return [0.3 + Math.cos(a) * ring[0] * scallop, h * ring[1], Math.sin(a) * ring[0] * scallop];
+    };
+    const outward = (p: V3): V3 => normalize([p[0] - 0.3, (p[1] - h * 0.6) * 1.2, p[2]]);
+    for (let r = 0; r < 3; r++) {
+      const part = r === 2 ? 3 : 1;
+      for (let i = 0; i < sides; i++) {
+        const [p0, p1, q0, q1] = [
+          at(rings[r], i),
+          at(rings[r], i + 1),
+          at(rings[r + 1], i),
+          at(rings[r + 1], i + 1),
+        ];
+        const n = [p0, p1, q0, q1].map(outward);
+        m.tri(p0, q0, p1, n[0], n[2], n[1], part, 0.8, 1, 0.8);
+        m.tri(p1, q0, q1, n[1], n[2], n[3], part, 0.8, 1, 1);
+      }
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + range(rng, -0.15, 0.15);
+      const r = range(rng, 1.2, 3);
+      const top: V3 = [0.3 + Math.cos(a) * r, h * 0.76, Math.sin(a) * r];
+      const length = range(rng, 2.5, 5);
+      const mid = add(top, [Math.cos(a) * 0.25, -length * 0.5, Math.sin(a) * 0.25]);
+      const end = add(top, [0, -length, 0]);
+      m.ribbon([top, mid], [0.22, 0.12], [-Math.sin(a), 0, Math.cos(a)], 1, () => 1);
+      m.ribbon([mid, end], [0.12, 0.04], [-Math.sin(a), 0, Math.cos(a)], 3, () => 1);
+    }
+  },
+  agave: (m, rng) => {
+    for (let ring = 0; ring < 3; ring++) {
+      const leaves = 9 - ring * 2;
+      for (let i = 0; i < leaves; i++) {
+        const a = (i / leaves) * Math.PI * 2 + ring * 0.4 + range(rng, -0.1, 0.1);
+        const dir: V3 = [Math.cos(a), 0, Math.sin(a)];
+        const rise = 0.35 + ring * 0.42;
+        const length = 1.35 - ring * 0.2;
+        const tip = add(scale(dir, length * (1 - ring * 0.28)), [0, length * rise, 0]);
+        const mid = add(scale(dir, length * 0.5), [0, length * rise * 0.38, 0]);
+        m.ribbon([[0, 0.05, 0], mid, tip], [0.2, 0.32, 0.01], cross(dir, [0, 1, 0]), 1, rigid);
+      }
+    }
+  },
+  floatRock: (m, rng) => {
+    // A flat-topped island hanging in the air, roots of rock below.
+    const y = range(rng, 24, 30);
+    const r = 9;
+    const sides = 11;
+    const layers = [
+      { h: 0, r: 1, j: 0.12 },
+      { h: -2.5, r: 0.92, j: 0.16 },
+      { h: -6, r: 0.6, j: 0.2 },
+      { h: -11, r: 0.24, j: 0.2 },
+    ].map((l) =>
+      Array.from({ length: sides }, (_, i): V3 => {
+        const a = (i / sides) * Math.PI * 2;
+        const k = r * l.r * (1 + range(rng, -l.j, l.j));
+        return [Math.cos(a) * k, y + l.h + range(rng, -0.4, 0.4), Math.sin(a) * k];
+      }),
+    );
+    for (let l = 0; l < layers.length - 1; l++)
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides;
+        m.flatTri(layers[l][i], layers[l][j], layers[l + 1][i], 0, rigid);
+        m.flatTri(layers[l][j], layers[l + 1][j], layers[l + 1][i], 0, rigid);
+      }
+    const tip: V3 = [range(rng, -1, 1), y - 16, range(rng, -1, 1)];
+    const cap: V3 = [0, y + 0.9, 0];
+    for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      m.flatTri(layers[3][i], layers[3][j], tip, 0, rigid);
+      m.flatTri(layers[0][j], layers[0][i], cap, 1, () => 0.6);
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = range(rng, 0, Math.PI * 2);
+      const d = r * range(rng, 0.1, 0.7);
+      const s = range(rng, 1, 2.1);
+      const foot: V3 = [Math.cos(a) * d, y + 0.4, Math.sin(a) * d];
+      m.cylinder(foot, add(foot, [0, s * 1.4, 0]), 0.18, 0.12, 4, 0, rigid);
+      m.blob(add(foot, [0, s * 1.8, 0]), [s, s * 0.8, s], 0.2, 1, () => 0.7, 0);
+    }
+    // Vines hang over the edge.
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + range(rng, -0.2, 0.2);
+      const edge: V3 = [Math.cos(a) * r * 0.98, y, Math.sin(a) * r * 0.98];
+      m.ribbon(
+        [edge, add(edge, [0, -range(rng, 4, 10), 0])],
+        [0.7, 0.1],
+        [-Math.sin(a), 0, Math.cos(a)],
+        1,
+        rigid,
+      );
+    }
+  },
+  monolith: (m) => {
+    const [w, h, d] = [2, 12, 0.6];
+    const box = (x0: V3, x1: V3, part: number) => {
+      const v = (i: number): V3 => [
+        i & 1 ? x1[0] : x0[0],
+        i & 2 ? x1[1] : x0[1],
+        i & 4 ? x1[2] : x0[2],
+      ];
+      for (const [a, b, c, e] of [
+        [0, 2, 1, 3],
+        [5, 7, 4, 6],
+        [4, 6, 0, 2],
+        [1, 3, 5, 7],
+        [2, 6, 3, 7],
+      ]) {
+        m.flatTri(v(a), v(b), v(c), part, rigid);
+        m.flatTri(v(c), v(b), v(e), part, rigid);
+      }
+    };
+    box([-w, -1, -d], [w, h, d], 0);
+    // Glowing seams stand a hand's width proud of both faces.
+    for (const y of [2.4, 5.4, 6, 9.6])
+      box([-w - 0.03, y, -d - 0.03], [w + 0.03, y + 0.1, d + 0.03], 3);
+    box([-0.05, 2.4, -d - 0.03], [0.05, 9.6, d + 0.03], 3);
+  },
+  ruins: (m, rng) => {
+    // A broken ring of columns, two of them still carrying their lintel.
+    const r = 6.5;
+    const count = 8;
+    const column = (i: number): V3 => {
+      const a = (i / count) * Math.PI * 2;
+      return [Math.cos(a) * r, 0, Math.sin(a) * r];
+    };
+    for (let i = 0; i < count; i++) {
+      const foot = column(i);
+      const h = i < 3 ? 6 : range(rng, 0.8, 5);
+      m.cylinder(add(foot, [0, -0.6, 0]), add(foot, [0, 0.45, 0]), 0.95, 0.9, 8, 0, rigid);
+      m.cylinder(add(foot, [0, 0.4, 0]), add(foot, [0, h, 0]), 0.62, 0.52, 8, 0, rigid);
+      if (i < 3)
+        m.cylinder(add(foot, [0, h, 0]), add(foot, [0, h + 0.5, 0]), 0.6, 0.95, 8, 0, rigid);
+    }
+    for (const i of [0, 1])
+      m.cylinder(
+        add(column(i), [0, 6.9, 0]),
+        add(column(i + 1), [0, 6.9, 0]),
+        0.6,
+        0.6,
+        4,
+        0,
+        rigid,
+      );
+    // One fell inwards.
+    m.cylinder([-3.4, 0.35, 1], [1.2, 0.45, 2.4], 0.55, 0.5, 8, 0, rigid);
+    m.blob([0, 0.2, 0], [1.6, 0.7, 1.6], 0.1, 0, rigid, 1, true);
+    m.blob([0, 1.5, 0], [0.45, 0.45, 0.45], 0, 3, rigid, 1);
+  },
+  puffball: (m, rng) => {
+    for (let i = 0; i < 4; i++) {
+      const s = i === 0 ? 1.25 : range(rng, 0.35, 0.75);
+      const a = range(rng, 0, Math.PI * 2);
+      const d = i === 0 ? 0 : range(rng, 1.2, 1.9);
+      const c: V3 = [Math.cos(a) * d, s * 0.75, Math.sin(a) * d];
+      m.blob(c, [s, s * 0.92, s], 0.03, 1, rigid, i === 0 ? 2 : 1);
+      m.blob(add(c, [0, s * 0.88, 0]), [s * 0.28, s * 0.1, s * 0.28], 0.05, 3, rigid, 0);
+    }
+  },
+  geode: (m, rng) => {
+    // A cracked shell of rock around a nest of crystals.
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + range(rng, -0.1, 0.1);
+      const c: V3 = [Math.cos(a) * 1.5, range(rng, 0.2, 0.6), Math.sin(a) * 1.5];
+      m.blob(c, [0.75, range(rng, 0.7, 1.3), 0.75], 0.22, 0, rigid, 0, true);
+    }
+    for (let i = 0; i < 9; i++) {
+      const a = range(rng, 0, Math.PI * 2);
+      const d = range(rng, 0, 0.9);
+      const dir: V3 = normalize([Math.cos(a) * d, 1.2, Math.sin(a) * d]);
+      m.prism(
+        [Math.cos(a) * d * 0.8, 0, Math.sin(a) * d * 0.8],
+        dir,
+        range(rng, 0.12, 0.24),
+        range(rng, 0.6, 1.5),
+        range(rng, 0.2, 0.4),
+        6,
+        3,
+        rigid,
+      );
+    }
+  },
+  horsetail: (m, rng) => {
+    const h = 12;
+    const sway = byHeight(h, 1.7);
+    const lean: V3 = [range(rng, -0.6, 0.6), 0, range(rng, -0.6, 0.6)];
+    const stem = (t: number): V3 => [lean[0] * t * t, h * t - 0.2, lean[2] * t * t];
+    for (let i = 0; i < 4; i++)
+      m.cylinder(stem(i / 4), stem((i + 1) / 4), 0.24 - i * 0.05, 0.19 - i * 0.05, 6, 1, sway);
+    // Whorls of thin branches, shorter toward the tip.
+    for (let k = 0; k < 7; k++) {
+      const t = 0.28 + (k / 7) * 0.68;
+      const at = stem(t);
+      const length = 2.6 * (1.12 - t);
+      for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2 + k * 0.35;
+        const dir: V3 = [Math.cos(a), 0, Math.sin(a)];
+        m.ribbon(
+          [at, add(at, add(scale(dir, length), [0, length * 0.55, 0]))],
+          [0.2, 0.03],
+          cross(dir, [0, 1, 0]),
+          1,
+          sway,
+        );
+      }
+    }
+  },
+  lavender: (m, rng) => {
+    for (let i = 0; i < 11; i++) {
+      const a = range(rng, 0, Math.PI * 2);
+      const d = range(rng, 0, 0.42);
+      const base: V3 = [Math.cos(a) * d, 0, Math.sin(a) * d];
+      const h = range(rng, 0.45, 0.75);
+      const top = add(base, [Math.cos(a) * 0.16, h, Math.sin(a) * 0.16]);
+      const mid = add(base, scale(sub(top, base), 0.6));
+      m.ribbon([base, mid], [0.03, 0.03], [Math.sin(a), 0, -Math.cos(a)], 1, (p) => p[1]);
+      m.ribbon([mid, top], [0.1, 0.03], [Math.sin(a), 0, -Math.cos(a)], 2, (p) => p[1]);
+      m.ribbon([mid, top], [0.1, 0.03], [Math.cos(a), 0, Math.sin(a)], 2, (p) => p[1]);
     }
   },
 };

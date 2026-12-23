@@ -28,9 +28,19 @@ export const GalaxyBlock = uniformBlock('GalaxyParams', {
   /**
    * x: render pixels per CSS pixel (1 at DPR 1, about 1.5 on a phone). Star
    * footprints and energies are set in CSS pixels, so a star looks the same
-   * on every screen density; yzw unused.
+   * on every screen density, how far the system overview has turned from its
+   * usual side; zw unused.
    */
   screen: 'vec4',
+  /**
+   * The nebula of the star system in view: broad gas colour and its strength,
+   * second gas colour and the turn of the field, filament colour and cover.
+   */
+  nebulaA: 'vec4',
+  nebulaB: 'vec4',
+  nebulaC: 'vec4',
+  /** A black hole's direction from the eye, w: its squared Einstein angle (0: none). */
+  lens: 'vec4',
 });
 
 /** A star system around the eye: every position is relative to the camera. */
@@ -49,9 +59,10 @@ export const SystemBlock = uniformBlock('SystemParams', {
   /** System origin relative to the eye. */
   origin: 'vec4',
   stars: ['vec4', 2],
+  /** w: kind (0 star, 1 black hole, 2 pulsar). */
   starColor: ['vec4', 2],
   planets: ['vec4', 8],
-  /** data row, orbit radius, cloud drift, unused. */
+  /** data row, orbit radius, cloud drift, aurora strength. */
   planetInfo: ['vec4', 8],
   axisX: ['vec4', 8],
   axisY: ['vec4', 8],
@@ -60,6 +71,15 @@ export const SystemBlock = uniformBlock('SystemParams', {
   moonInfo: ['vec4', 16],
   rings: ['vec4', 8],
   ringNormal: ['vec4', 8],
+  /** Asteroid belt: inner and outer radius, cell count round it, turn (radians). */
+  belt: 'vec4',
+  /** Belt colour, w: opacity (0: no belt). */
+  beltColor: 'vec4',
+  /** Comet head relative to the eye, w: its size (0: none). */
+  comet: 'vec4',
+  /** Directions of the ion and dust tails, w: their lengths. */
+  cometIon: 'vec4',
+  cometDust: 'vec4',
 });
 
 /** The planet the camera is on (body frame, planet radius = 1). */
@@ -100,6 +120,15 @@ export const PlanetBlock = uniformBlock('PlanetParams', {
    * beneath it (0..1), for a cross-fade between the two in flight.
    */
   handoff: 'vec4',
+  /** Aurora: colour and strength. */
+  aurora: 'vec4',
+  /** What drifts in the air: kind (0 none, 1 snow, 2 rain, 3 embers, 4 spores, 5 dust), amount, eye offset wrap (m), unused. */
+  weather: 'vec4',
+  weatherColor: 'vec4',
+  /** The eye in metres along the local east, up and north axes, wrapped for the weather's grid. */
+  weatherEye: 'vec4',
+  weatherEast: 'vec4',
+  weatherNorth: 'vec4',
 });
 
 /** Which shadow cascade a depth-only draw renders. */
@@ -134,4 +163,11 @@ export const PostBlock = uniformBlock('PostParams', {
   look: 'vec4',
   /** page colour space's black is lifted to (sRGB), vignette strength. */
   paper: 'vec4',
+  /** Hyperspace: strength (0: off), how far the tunnel has run, vanishing point in NDC. */
+  warp: 'vec4',
+  /** Colours of the place left behind and of the one ahead; warpFrom.w: share of the way. */
+  warpFrom: 'vec4',
+  warpTo: 'vec4',
+  /** Glow of the air around a camera plunging into an atmosphere, w: strength. */
+  entry: 'vec4',
 });

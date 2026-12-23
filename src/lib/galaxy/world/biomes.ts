@@ -14,8 +14,15 @@ export type ReliefStyle =
   | 'craters'
   | 'spires'
   | 'volcanic'
-  | 'glacial';
+  | 'glacial'
+  | 'karst'
+  | 'terraces'
+  | 'plates'
+  | 'fins'
+  | 'pools'
+  | 'hopper';
 
+/** The shaders know a style by its position: append only. */
 export const RELIEF_STYLES: ReliefStyle[] = [
   'plains',
   'hills',
@@ -27,6 +34,12 @@ export const RELIEF_STYLES: ReliefStyle[] = [
   'spires',
   'volcanic',
   'glacial',
+  'karst',
+  'terraces',
+  'plates',
+  'fins',
+  'pools',
+  'hopper',
 ];
 
 /** Surface texture family, drives the fragment shader's detail pattern. */
@@ -44,7 +57,9 @@ export type Material =
   | 'mud'
   | 'salt'
   | 'regolith'
-  | 'alien';
+  | 'alien'
+  | 'prismatic'
+  | 'iridescent';
 
 export const MATERIALS: Material[] = [
   'grass',
@@ -61,6 +76,8 @@ export const MATERIALS: Material[] = [
   'salt',
   'regolith',
   'alien',
+  'prismatic',
+  'iridescent',
 ];
 
 export type FloraKind =
@@ -89,7 +106,18 @@ export type FloraKind =
   | 'basalt'
   | 'blossom'
   | 'autumn'
-  | 'flowers';
+  | 'flowers'
+  | 'bamboo'
+  | 'dragonTree'
+  | 'jellyTree'
+  | 'agave'
+  | 'floatRock'
+  | 'monolith'
+  | 'ruins'
+  | 'puffball'
+  | 'geode'
+  | 'horsetail'
+  | 'lavender';
 
 export interface FloraSpec {
   kind: FloraKind;
@@ -100,6 +128,10 @@ export interface FloraSpec {
   /** Optional foliage tint (otherwise the biome's foliage colour). */
   tint?: number;
 }
+
+/** What drifts through the air: the ids are hard-coded in weather.wgsl. */
+export const DRIFTS = ['snow', 'rain', 'embers', 'spores', 'dust', 'petals', 'fireflies'] as const;
+export type Drift = (typeof DRIFTS)[number];
 
 export interface BiomeSpec {
   id: string;
@@ -129,6 +161,8 @@ export interface BiomeSpec {
   climate: [number, number];
   /** The region is covered in snow when colder than this (0..1). */
   snowBelow?: number;
+  /** Particles in the air: kind, amount 0..1, colour. */
+  drift?: [Drift, number, number];
 }
 
 const b = (spec: BiomeSpec) => spec;
@@ -156,6 +190,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'rocks', density: 0.12, scale: [0.5, 1.2] },
     ],
     climate: [0.55, 0.55],
+    drift: ['spores', 0.25, 0xffffff],
   }),
   b({
     id: 'forest',
@@ -178,6 +213,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'boulder', density: 0.08, scale: [0.5, 1.2] },
     ],
     climate: [0.55, 0.78],
+    drift: ['fireflies', 0.3, 0xf0f08a],
   }),
   b({
     id: 'taiga',
@@ -200,6 +236,7 @@ export const BIOMES: BiomeSpec[] = [
     ],
     climate: [0.28, 0.6],
     snowBelow: 0.22,
+    drift: ['snow', 0.25, 0xf4f8ff],
   }),
   b({
     id: 'alpine',
@@ -222,6 +259,7 @@ export const BIOMES: BiomeSpec[] = [
     ],
     climate: [0.35, 0.45],
     snowBelow: 0.4,
+    drift: ['snow', 0.3, 0xf4f8ff],
   }),
   b({
     id: 'savanna',
@@ -238,7 +276,7 @@ export const BIOMES: BiomeSpec[] = [
     grass: 0.9,
     grassHeight: 0.75,
     flora: [
-      { kind: 'acacia', density: 0.18, scale: [0.9, 1.5] },
+      { kind: 'acacia', density: 0.18, scale: [0.9, 1.5], tint: 0x7f9444 },
       { kind: 'baobab', density: 0.05, scale: [0.9, 1.4] },
       { kind: 'bush', density: 0.2, scale: [0.6, 1.1], tint: 0x6b7a33 },
       { kind: 'rocks', density: 0.08, scale: [0.6, 1.3] },
@@ -266,6 +304,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'bush', density: 0.4, scale: [0.6, 1.2] },
     ],
     climate: [0.86, 0.85],
+    drift: ['rain', 0.55, 0xb8ccd8],
   }),
   b({
     id: 'swamp',
@@ -287,6 +326,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'mushroom', density: 0.06, scale: [0.2, 0.4] },
     ],
     climate: [0.66, 0.95],
+    drift: ['fireflies', 0.4, 0xd8f07a],
   }),
   b({
     id: 'tundra',
@@ -309,6 +349,7 @@ export const BIOMES: BiomeSpec[] = [
     ],
     climate: [0.15, 0.4],
     snowBelow: 0.12,
+    drift: ['snow', 0.35, 0xf0f4fa],
   }),
   b({
     id: 'autumn',
@@ -330,6 +371,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'bush', density: 0.25, scale: [0.6, 1], tint: 0xa8442a },
     ],
     climate: [0.42, 0.62],
+    drift: ['petals', 0.45, 0xe08a2a],
   }),
   b({
     id: 'steppe',
@@ -371,6 +413,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'rocks', density: 0.1, scale: [0.4, 1] },
     ],
     climate: [0.6, 0.68],
+    drift: ['petals', 0.7, 0xffc0dc],
   }),
   b({
     id: 'mushroom',
@@ -394,6 +437,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0x6fe0ff,
     glowStrength: 1.2,
     climate: [0.62, 0.9],
+    drift: ['spores', 0.6, 0xf0d8a0],
   }),
   // ── Arid ──────────────────────────────────────────────────────────────
   b({
@@ -414,6 +458,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'rocks', density: 0.04, scale: [0.5, 1] },
     ],
     climate: [0.85, 0.08],
+    drift: ['dust', 0.4, 0xe8c890],
   }),
   b({
     id: 'redCanyons',
@@ -530,6 +575,7 @@ export const BIOMES: BiomeSpec[] = [
     grass: 0.02,
     flora: [{ kind: 'basalt', density: 0.05, scale: [0.6, 1.4] }],
     climate: [0.7, 0.05],
+    drift: ['dust', 0.3, 0x9a8a84],
   }),
   // ── Frozen ────────────────────────────────────────────────────────────
   b({
@@ -551,6 +597,7 @@ export const BIOMES: BiomeSpec[] = [
     ],
     climate: [0.08, 0.5],
     snowBelow: 1,
+    drift: ['snow', 0.8, 0xffffff],
   }),
   b({
     id: 'glacier',
@@ -571,6 +618,7 @@ export const BIOMES: BiomeSpec[] = [
     ],
     climate: [0.04, 0.7],
     snowBelow: 1,
+    drift: ['snow', 0.55, 0xf0f8ff],
   }),
   b({
     id: 'iceSpires',
@@ -593,6 +641,7 @@ export const BIOMES: BiomeSpec[] = [
     glowStrength: 0.3,
     climate: [0.02, 0.3],
     snowBelow: 1,
+    drift: ['snow', 0.6, 0xf0f8ff],
   }),
   b({
     id: 'frostPlains',
@@ -611,6 +660,7 @@ export const BIOMES: BiomeSpec[] = [
     flora: [{ kind: 'rocks', density: 0.25, scale: [0.4, 1.2], tint: 0x9aa4ac }],
     climate: [0.1, 0.25],
     snowBelow: 0.2,
+    drift: ['snow', 0.7, 0xffffff],
   }),
   // ── Volcanic ──────────────────────────────────────────────────────────
   b({
@@ -633,6 +683,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xff5a1a,
     glowStrength: 3,
     climate: [0.95, 0.3],
+    drift: ['embers', 0.9, 0xff7a2a],
   }),
   b({
     id: 'ashPlains',
@@ -653,6 +704,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'rocks', density: 0.25, scale: [0.5, 1.3], tint: 0x3a3634 },
     ],
     climate: [0.82, 0.5],
+    drift: ['snow', 0.7, 0x8a8480],
   }),
   b({
     id: 'obsidian',
@@ -674,6 +726,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xa060ff,
     glowStrength: 0.6,
     climate: [0.88, 0.7],
+    drift: ['embers', 0.5, 0xff8a3a],
   }),
   b({
     id: 'sulfur',
@@ -695,6 +748,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xffd040,
     glowStrength: 0.4,
     climate: [0.78, 0.82],
+    drift: ['dust', 0.35, 0xe0d060],
   }),
   // ── Barren ────────────────────────────────────────────────────────────
   b({
@@ -750,6 +804,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'boulder', density: 0.15, scale: [0.5, 1.8] },
     ],
     climate: [0.55, 0.15],
+    drift: ['dust', 0.5, 0xd8946a],
   }),
   b({
     id: 'basaltShelves',
@@ -793,6 +848,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0x6af0ff,
     glowStrength: 1.6,
     climate: [0.35, 0.2],
+    drift: ['fireflies', 0.3, 0xa0d8ff],
   }),
   b({
     id: 'glowForest',
@@ -816,6 +872,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0x40ffd0,
     glowStrength: 2.2,
     climate: [0.55, 0.88],
+    drift: ['fireflies', 0.8, 0x7affd0],
   }),
   b({
     id: 'violetPrairie',
@@ -839,6 +896,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xff70d0,
     glowStrength: 0.7,
     climate: [0.65, 0.5],
+    drift: ['spores', 0.45, 0xe0b0ff],
   }),
   b({
     id: 'coralHighlands',
@@ -861,6 +919,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xffa060,
     glowStrength: 0.5,
     climate: [0.75, 0.65],
+    drift: ['fireflies', 0.45, 0xffb0a0],
   }),
   b({
     id: 'toxicMarsh',
@@ -884,6 +943,7 @@ export const BIOMES: BiomeSpec[] = [
     glow: 0xb0ff40,
     glowStrength: 0.9,
     climate: [0.7, 0.95],
+    drift: ['spores', 0.6, 0xd0f060],
   }),
   b({
     id: 'boneDesert',
@@ -903,6 +963,7 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'rocks', density: 0.08, scale: [0.4, 1] },
     ],
     climate: [0.85, 0.15],
+    drift: ['dust', 0.4, 0xe0d0b0],
   }),
   // ── Coast / ocean ─────────────────────────────────────────────────────
   b({
@@ -945,6 +1006,404 @@ export const BIOMES: BiomeSpec[] = [
       { kind: 'boulder', density: 0.2, scale: [0.5, 1.6] },
     ],
     climate: [0.45, 0.75],
+  }),
+  // ── Karst, terraces and gardens ───────────────────────────────────────
+  b({
+    id: 'karstPillars',
+    name: 'Karst pillars',
+    relief: 'karst',
+    amp: [420, 900],
+    freq: [0.9, 1.4],
+    material: 'forest',
+    low: 0x4a6a34,
+    mid: 0x5a7c40,
+    high: 0x55803a,
+    rock: 0x8f8a7c,
+    foliage: 0x3f8a3a,
+    grass: 0.75,
+    grassHeight: 0.45,
+    flora: [
+      { kind: 'bamboo', density: 0.4, scale: [0.7, 1.1] },
+      { kind: 'broadleaf', density: 0.35, scale: [0.6, 1.1] },
+      { kind: 'fern', density: 0.45, scale: [0.6, 1.2] },
+      { kind: 'boulder', density: 0.12, scale: [0.5, 1.4] },
+    ],
+    climate: [0.66, 0.82],
+  }),
+  b({
+    id: 'riceTerraces',
+    name: 'Emerald terraces',
+    relief: 'terraces',
+    amp: [280, 520],
+    freq: [0.8, 1.2],
+    material: 'grass',
+    low: 0x6fa84a,
+    mid: 0x86bf4e,
+    high: 0x9ac65c,
+    rock: 0x7a6a48,
+    foliage: 0x74b840,
+    grass: 1,
+    grassHeight: 0.6,
+    flora: [
+      { kind: 'reeds', density: 0.35, scale: [0.5, 0.8] },
+      { kind: 'bamboo', density: 0.1, scale: [0.7, 1] },
+      { kind: 'palm', density: 0.06, scale: [0.7, 1.1] },
+      { kind: 'bush', density: 0.08, scale: [0.5, 0.9] },
+    ],
+    climate: [0.72, 0.7],
+  }),
+  b({
+    id: 'bambooGrove',
+    name: 'Bamboo groves',
+    relief: 'hills',
+    amp: [180, 420],
+    freq: [0.9, 1.3],
+    material: 'forest',
+    low: 0x46622e,
+    mid: 0x557438,
+    high: 0x688248,
+    rock: 0x7c786a,
+    foliage: 0x5c9a3c,
+    grass: 0.45,
+    grassHeight: 0.3,
+    flora: [
+      { kind: 'bamboo', density: 0.95, scale: [0.8, 1.4] },
+      { kind: 'fern', density: 0.4, scale: [0.5, 1] },
+      { kind: 'rocks', density: 0.12, scale: [0.4, 1] },
+    ],
+    climate: [0.62, 0.66],
+  }),
+  b({
+    id: 'lavenderHills',
+    name: 'Lavender hills',
+    relief: 'hills',
+    amp: [140, 320],
+    freq: [0.7, 1.1],
+    material: 'grass',
+    low: 0x7c7a68,
+    mid: 0x857a96,
+    high: 0x9a90a4,
+    rock: 0x8a8272,
+    foliage: 0x8a74b4,
+    grass: 0.5,
+    grassHeight: 0.3,
+    flora: [
+      { kind: 'lavender', density: 0.95, scale: [0.9, 1.4], tint: 0x9a62e0 },
+      { kind: 'birch', density: 0.06, scale: [0.8, 1.2], tint: 0x7a9a4a },
+      { kind: 'bush', density: 0.08, scale: [0.5, 0.9], tint: 0x6a8a48 },
+    ],
+    climate: [0.58, 0.42],
+  }),
+  b({
+    id: 'crimsonWoods',
+    name: 'Crimson woods',
+    relief: 'hills',
+    amp: [240, 560],
+    freq: [0.9, 1.3],
+    material: 'forest',
+    low: 0x5a2a28,
+    mid: 0x7a3230,
+    high: 0x8a4438,
+    rock: 0x5a5456,
+    foliage: 0xb0302c,
+    grass: 0.65,
+    grassHeight: 0.4,
+    flora: [
+      { kind: 'broadleaf', density: 0.6, scale: [0.9, 1.6], tint: 0xb8282a },
+      { kind: 'birch', density: 0.35, scale: [0.9, 1.5], tint: 0xe0483a },
+      { kind: 'bush', density: 0.25, scale: [0.5, 1.1], tint: 0x8a2432 },
+      { kind: 'ruins', density: 0.12, scale: [0.6, 1], tint: 0xa09a90 },
+    ],
+    climate: [0.46, 0.6],
+    drift: ['petals', 0.35, 0xe0503c],
+  }),
+  // ── Dry and carved ────────────────────────────────────────────────────
+  b({
+    id: 'stoneFins',
+    name: 'Stone fins',
+    relief: 'fins',
+    amp: [260, 560],
+    freq: [0.9, 1.4],
+    material: 'rock',
+    low: 0xd89a5e,
+    mid: 0xc97a45,
+    high: 0xb86238,
+    rock: 0xb5613a,
+    foliage: 0x7d8a4c,
+    grass: 0.08,
+    grassHeight: 0.3,
+    flora: [
+      { kind: 'agave', density: 0.22, scale: [0.6, 1.2] },
+      { kind: 'bush', density: 0.12, scale: [0.4, 0.8] },
+      { kind: 'boulder', density: 0.2, scale: [0.5, 1.8] },
+    ],
+    climate: [0.8, 0.24],
+    drift: ['dust', 0.3, 0xe0a878],
+  }),
+  b({
+    id: 'dragonGroves',
+    name: 'Dragon-tree groves',
+    relief: 'mesas',
+    amp: [160, 380],
+    freq: [0.8, 1.2],
+    material: 'sand',
+    low: 0xc8ae7e,
+    mid: 0xb89a68,
+    high: 0xa88a60,
+    rock: 0x9a8064,
+    foliage: 0x5f8248,
+    grass: 0.25,
+    grassHeight: 0.35,
+    flora: [
+      { kind: 'dragonTree', density: 0.5, scale: [0.7, 1.3] },
+      { kind: 'agave', density: 0.45, scale: [0.6, 1.3], tint: 0x7aa088 },
+      { kind: 'rocks', density: 0.2, scale: [0.5, 1.2] },
+    ],
+    climate: [0.86, 0.36],
+  }),
+  b({
+    id: 'slabCanyons',
+    name: 'Broken slabs',
+    relief: 'plates',
+    amp: [180, 420],
+    freq: [0.8, 1.3],
+    material: 'rock',
+    low: 0x6f6a66,
+    mid: 0x8c847a,
+    high: 0xa39a8c,
+    rock: 0x6c6660,
+    foliage: 0x7a8a50,
+    grass: 0.25,
+    grassHeight: 0.25,
+    flora: [
+      { kind: 'boulder', density: 0.25, scale: [0.5, 1.6] },
+      { kind: 'bush', density: 0.15, scale: [0.4, 0.8] },
+      { kind: 'basalt', density: 0.15, scale: [0.6, 1.4] },
+    ],
+    climate: [0.45, 0.28],
+  }),
+  b({
+    id: 'emberPlates',
+    name: 'Ember plates',
+    relief: 'plates',
+    amp: [150, 360],
+    freq: [1, 1.5],
+    material: 'lava',
+    low: 0x2a1410,
+    mid: 0x2e2826,
+    high: 0x3c3634,
+    rock: 0x2a2424,
+    foliage: 0x4a3a34,
+    grass: 0,
+    flora: [
+      { kind: 'lavaRock', density: 0.35, scale: [0.6, 1.8], tint: 0xff7a2a },
+      { kind: 'basalt', density: 0.35, scale: [0.7, 1.9] },
+    ],
+    glow: 0xff5a1a,
+    glowStrength: 5,
+    climate: [0.92, 0.3],
+    drift: ['embers', 0.8, 0xff7a2a],
+  }),
+  // ── Prismatic ─────────────────────────────────────────────────────────
+  b({
+    id: 'prismaticSprings',
+    name: 'Prismatic springs',
+    relief: 'pools',
+    amp: [120, 240],
+    freq: [1.4, 2.2],
+    material: 'prismatic',
+    low: 0xd8c8a8,
+    mid: 0xc8b490,
+    high: 0xb8a07c,
+    rock: 0x94806a,
+    foliage: 0x86a050,
+    grass: 0.12,
+    grassHeight: 0.25,
+    flora: [
+      { kind: 'deadTree', density: 0.08, scale: [0.5, 1] },
+      { kind: 'rocks', density: 0.15, scale: [0.4, 1] },
+      { kind: 'reeds', density: 0.1, scale: [0.5, 0.9] },
+    ],
+    climate: [0.6, 0.5],
+  }),
+  b({
+    id: 'bismuthSteps',
+    name: 'Bismuth steps',
+    relief: 'hopper',
+    amp: [220, 520],
+    freq: [0.9, 1.5],
+    material: 'iridescent',
+    low: 0x5a5a74,
+    mid: 0x7a6f92,
+    high: 0x9a90a8,
+    rock: 0x5c5670,
+    foliage: 0x7a6aa0,
+    grass: 0,
+    flora: [
+      { kind: 'geode', density: 0.18, scale: [0.6, 1.6], tint: 0x6fd8ff },
+      { kind: 'crystal', density: 0.2, scale: [0.6, 1.6], tint: 0xff7ad0 },
+    ],
+    glow: 0x7a6aff,
+    glowStrength: 0.35,
+    climate: [0.4, 0.45],
+  }),
+  b({
+    id: 'geodeBarrens',
+    name: 'Geode barrens',
+    relief: 'craters',
+    amp: [260, 620],
+    freq: [0.9, 1.4],
+    material: 'regolith',
+    low: 0x4c4654,
+    mid: 0x625a6a,
+    high: 0x7c7482,
+    rock: 0x4a4450,
+    foliage: 0x6a5a8a,
+    grass: 0,
+    flora: [
+      { kind: 'geode', density: 0.5, scale: [0.6, 2.2], tint: 0xb06aff },
+      { kind: 'boulder', density: 0.25, scale: [0.5, 1.8] },
+      { kind: 'rocks', density: 0.3, scale: [0.5, 1.2] },
+    ],
+    climate: [0.35, 0.25],
+  }),
+  // ── Living light ──────────────────────────────────────────────────────
+  b({
+    id: 'skyIslands',
+    name: 'Floating isles',
+    relief: 'karst',
+    amp: [260, 520],
+    freq: [0.7, 1.1],
+    material: 'alien',
+    low: 0x2f7466,
+    mid: 0x3a8a74,
+    high: 0x56a084,
+    rock: 0x6c6a80,
+    foliage: 0x2fa888,
+    grass: 0.85,
+    grassHeight: 0.5,
+    flora: [
+      { kind: 'floatRock', density: 0.55, scale: [0.6, 1.7] },
+      { kind: 'jellyTree', density: 0.14, scale: [0.7, 1.2], tint: 0x5ae0ff },
+      { kind: 'glowPlant', density: 0.35, scale: [0.7, 1.4], tint: 0x7affd8 },
+      { kind: 'fern', density: 0.35, scale: [0.6, 1.3] },
+    ],
+    glow: 0x2affc0,
+    glowStrength: 0.35,
+    climate: [0.55, 0.62],
+    drift: ['fireflies', 0.7, 0x8affd8],
+  }),
+  b({
+    id: 'jellyForest',
+    name: 'Jellyfish forest',
+    relief: 'hills',
+    amp: [160, 380],
+    freq: [0.9, 1.3],
+    material: 'alien',
+    low: 0x2a3a6a,
+    mid: 0x34508a,
+    high: 0x4a6a9a,
+    rock: 0x4a4a66,
+    foliage: 0x3a78b8,
+    grass: 0.7,
+    grassHeight: 0.4,
+    flora: [
+      { kind: 'jellyTree', density: 0.6, scale: [0.7, 1.7], tint: 0xff6ad5 },
+      { kind: 'tendril', density: 0.25, scale: [0.6, 1.1], tint: 0x5a8aff },
+      { kind: 'glowPlant', density: 0.5, scale: [0.7, 1.6], tint: 0xffa0f0 },
+      { kind: 'puffball', density: 0.15, scale: [0.6, 1.3], tint: 0xb0a0ff },
+    ],
+    glow: 0xb04aff,
+    glowStrength: 0.4,
+    climate: [0.62, 0.86],
+    drift: ['fireflies', 0.8, 0xff9af0],
+  }),
+  b({
+    id: 'puffballMoor',
+    name: 'Puffball moor',
+    relief: 'plains',
+    amp: [100, 240],
+    freq: [0.9, 1.3],
+    material: 'moss',
+    low: 0x5a6e52,
+    mid: 0x74866a,
+    high: 0x8a9680,
+    rock: 0x6a6a64,
+    foliage: 0x7fa07a,
+    grass: 0.55,
+    grassHeight: 0.3,
+    flora: [
+      { kind: 'puffball', density: 0.5, scale: [0.6, 2.4], tint: 0xf0e0c8 },
+      { kind: 'mushroom', density: 0.12, scale: [0.6, 1.4], tint: 0xe0a070 },
+      { kind: 'reeds', density: 0.2, scale: [0.6, 1.1] },
+    ],
+    climate: [0.4, 0.75],
+    drift: ['spores', 0.6, 0xfff0c8],
+  }),
+  b({
+    id: 'horsetailSwamp',
+    name: 'Horsetail swamps',
+    relief: 'plains',
+    amp: [60, 160],
+    freq: [0.9, 1.4],
+    material: 'mud',
+    low: 0x3a4028,
+    mid: 0x4c5a30,
+    high: 0x5c6c3a,
+    rock: 0x565044,
+    foliage: 0x5f8f3a,
+    grass: 0.5,
+    grassHeight: 0.5,
+    flora: [
+      { kind: 'horsetail', density: 0.75, scale: [0.6, 1.8] },
+      { kind: 'fern', density: 0.6, scale: [0.8, 1.8] },
+      { kind: 'reeds', density: 0.35, scale: [0.8, 1.4] },
+    ],
+    climate: [0.82, 0.92],
+    drift: ['rain', 0.5, 0xc0d0dc],
+  }),
+  // ── Relics ────────────────────────────────────────────────────────────
+  b({
+    id: 'silentRuins',
+    name: 'Silent ruins',
+    relief: 'plains',
+    amp: [80, 220],
+    freq: [0.7, 1.1],
+    material: 'grass',
+    low: 0x7a8250,
+    mid: 0x8c925e,
+    high: 0x9a9a72,
+    rock: 0x8a8478,
+    foliage: 0x8a9a54,
+    grass: 0.7,
+    grassHeight: 0.4,
+    flora: [
+      { kind: 'ruins', density: 0.55, scale: [0.7, 1.5], tint: 0xc8bfa8 },
+      { kind: 'willow', density: 0.08, scale: [0.8, 1.3] },
+      { kind: 'flowers', density: 0.25, scale: [0.7, 1.1] },
+      { kind: 'boulder', density: 0.12, scale: [0.4, 1.1] },
+    ],
+    climate: [0.5, 0.38],
+  }),
+  b({
+    id: 'monolithSands',
+    name: 'Monolith sands',
+    relief: 'dunes',
+    amp: [120, 260],
+    freq: [0.7, 1.1],
+    material: 'sand',
+    low: 0x8a7a8a,
+    mid: 0xa08e9a,
+    high: 0xb6a4aa,
+    rock: 0x6a5e6c,
+    foliage: 0x8a8a9a,
+    grass: 0,
+    flora: [
+      { kind: 'monolith', density: 0.6, scale: [0.6, 2.2], tint: 0x5ad8ff },
+      { kind: 'rocks', density: 0.06, scale: [0.4, 0.9] },
+    ],
+    climate: [0.7, 0.14],
+    drift: ['dust', 0.35, 0xc8b4c0],
   }),
 ];
 

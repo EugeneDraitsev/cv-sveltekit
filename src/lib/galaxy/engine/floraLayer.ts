@@ -31,6 +31,9 @@ const REACH: Partial<Record<FloraKind, number>> = {
   rocks: 60,
   glowPlant: 60,
   bush: 110,
+  lavender: 40,
+  agave: 80,
+  puffball: 130,
 };
 
 interface Layer {
@@ -65,6 +68,9 @@ export class FloraLayer {
   /** The planet the last probe ran on; a new planet always probes at once. */
   private probed: PlanetData | null = null;
   private kinds: number[] = [];
+  /** What each slot of the atlas holds, and what this frame wants there. */
+  private placed: string[] = [];
+  private wanted: string[] = [];
 
   constructor(
     private readonly backend: Backend,
@@ -158,16 +164,27 @@ export class FloraLayer {
       ]);
       probe(d, 1);
     }
-    this.kinds = [...score.entries()]
-      .filter(([, s]) => s > 0.01)
-      .toSorted((x, y) => y[1] - x[1])
-      .slice(0, Math.min(SLOTS.length, this.quality.layers))
-      .map(([kind]) => kind);
+    const chosen = new Set(
+      [...score.entries()]
+        .filter(([, s]) => s > 0.01)
+        .toSorted((x, y) => y[1] - x[1])
+        .slice(0, Math.min(SLOTS.length, this.quality.layers))
+        .map(([kind]) => kind),
+    );
+    // A kind that stays keeps its slot, and with it the plants placed there.
+    const kept = this.kinds.map((kind) => (chosen.delete(kind) ? kind : -1));
+    const fresh = [...chosen];
+    this.kinds = [
+      ...kept.map((kind) => (kind < 0 ? (fresh.shift() ?? -1) : kind)),
+      ...fresh,
+    ].filter((kind) => kind >= 0);
     return this.kinds;
   }
 
   /** Lay out the placement grids for this frame (eye in the body frame). */
   update(planet: PlanetData, eye: Vec3, now: number) {
+    if (planet !== this.probed) this.placed = [];
+    this.wanted = [];
     const meters = planet.meters;
     const kinds = this.nearbyKinds(planet, eye, now);
     const hasGrass = planet.biomes.some((b) => b.spec.grass > 0.02);
@@ -222,6 +239,7 @@ export class FloraLayer {
         o[2] - eye[2],
         ((grid * spacing) / 2 / meters) * 0.98,
       );
+      this.wanted.push(`${kind} ${face} ${iu0} ${iv0}`);
       this.layers.push({ kind, grid, spacing, vertices: mesh.buffer, count: mesh.count });
     };
     if (hasGrass && this.quality.grass > 0)
@@ -237,21 +255,27 @@ export class FloraLayer {
     this.backend.writeUniform(this.uniform, d.data);
   }
 
-  /** The placement pass (before the terrain pass in the same frame). */
+  /**
+   * The placement pass (before the terrain pass in the same frame): only the
+   * layers whose grid moved on since they were last placed.
+   */
   place(planetUniform: UniformBuffer, planetTex: Texture) {
-    if (!this.layers.length) return;
+    const stale = this.wanted.flatMap((key, i) => (key === this.placed[i] ? [] : [i]));
+    if (!stale.length) return;
     const pass = this.backend.beginPass({
       color: [this.placeA, this.placeB],
       clearColor: null,
       label: 'flora placement',
     });
-    pass.draw({
-      pipeline: this.pipelines.place,
-      uniforms: [planetUniform, this.uniform],
-      textures: [planetTex],
-      count: 6,
-      instances: this.layers.length,
-    });
+    for (const i of stale) {
+      this.placed[i] = this.wanted[i];
+      pass.draw({
+        pipeline: this.pipelines.place,
+        uniforms: [planetUniform, this.uniform, this.drawUniforms[i]],
+        textures: [planetTex],
+        count: 6,
+      });
+    }
     pass.end();
   }
 

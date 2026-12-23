@@ -6,6 +6,7 @@ import {
   patchBuildProgram,
   terrainProgram,
   terrainShadowProgram,
+  weatherProgram,
 } from './planetPrograms';
 import { FACES, Quadtree, faceDirection, type PatchNode } from './quadtree';
 import type { Basis, Vec3 } from './math';
@@ -55,7 +56,11 @@ export class PlanetLayer {
     terrain: Pipeline;
     atmosphere: Pipeline;
     shadow: Pipeline;
+    weather: Pipeline;
   };
+  /** Particles in full weather; fewer when there is less of it. */
+  private readonly motes: number;
+  private moteCount = 0;
   readonly uniform: UniformBuffer;
   depth: Texture | null = null;
   dist: Texture | null = null;
@@ -138,17 +143,19 @@ export class PlanetLayer {
       this.shadowBuffers.push(backend.createBuffer('vertex', this.patchData.byteLength));
     }
     this.shadowsOn = quality.name !== 'low';
+    this.motes = quality.name === 'high' ? 2600 : quality.name === 'medium' ? 1200 : 0;
   }
 
   async init() {
     const b = this.backend;
-    const [build, terrain, atmosphere, shadow] = await Promise.all([
+    const [build, terrain, atmosphere, shadow, weather] = await Promise.all([
       b.createPipeline(patchBuildProgram()),
       b.createPipeline(terrainProgram()),
       b.createPipeline(atmosphereProgram()),
       b.createPipeline(terrainShadowProgram()),
+      b.createPipeline(weatherProgram()),
     ]);
-    this.pipelines = { build, terrain, atmosphere, shadow };
+    this.pipelines = { build, terrain, atmosphere, shadow, weather };
     await this.flora.init();
   }
 
@@ -372,6 +379,8 @@ export class PlanetLayer {
       const cy = Math.round(ey / texel) * texel - ey;
       data.set(i === 0 ? 'cascade0' : 'cascade1', cx, cy, 0, extent);
     });
+    this.moteCount = Math.round(this.motes * s[PlanetBlock.offsets.weather + 1]);
+    s[PlanetBlock.offsets.weatherColor + 3] = meters;
     data.set('shadow', SHADOW_DEPTH_RANGE / meters, this.shadowSize, enabled ? 1 : 0, 0);
     this.backend.writeUniform(this.uniform, s);
     this.shadowsLive = enabled;
@@ -504,6 +513,15 @@ export class PlanetLayer {
       textures: [hdr, this.dist!, planetTex],
       count: 3,
     });
+    if (this.moteCount) {
+      pass.draw({
+        pipeline: this.pipelines.weather,
+        uniforms: [this.uniform],
+        textures: [this.dist!, planetTex],
+        count: 4,
+        instances: this.moteCount,
+      });
+    }
     pass.end();
   }
 }

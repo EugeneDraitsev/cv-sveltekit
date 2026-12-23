@@ -5,7 +5,7 @@
 // and the `pl` / `fl` uniform blocks.
 
 fn isStone(kind: i32) -> bool {
-  return kind == 12 || kind == 13 || kind == 17 || kind == 22 || kind == 20;
+  return kind == 12 || kind == 13 || kind == 17 || kind == 22 || kind == 20 || (kind >= 30 && kind <= 32) || kind == 34;
 }
 
 // Density, scale range and tint of `kind` mixed over the local biomes.

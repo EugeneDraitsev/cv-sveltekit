@@ -54,6 +54,7 @@ export function packSystem(system: StarSystemData): Float32Array {
     putRgb(row, 7, planet.cloudColor, atm.height);
     planet.bands.forEach((band, i) => putRgb(row, 8 + i, band));
     putRgb(row, 12, planet.tint, planet.rings ? 1 : 0);
+    put(row, 13, planet.temperature, planet.moisture);
     planet.biomes.forEach((b, i) => {
       const base = 16 + i * BIOME_STRIDE;
       const tb = t.biomes[i];

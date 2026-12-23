@@ -92,3 +92,31 @@ fn cellular(p: vec3f) -> vec2f {
   }
   return vec2f(best, id);
 }
+
+// Nearest feature point again, with the distance to the border of its cell
+// (0 on the border): x = distance, y = border, z = hash of the cell.
+fn cellularEdge(p: vec3f) -> vec3f {
+  let fl: vec3f = floor(p);
+  let c: vec3i = vec3i(fl);
+  var best: f32 = 9.0;
+  var next: f32 = 9.0;
+  var id: f32 = 0.0;
+  for (var z: i32 = -1; z <= 1; z = z + 1) {
+    for (var y: i32 = -1; y <= 1; y = y + 1) {
+      for (var x: i32 = -1; x <= 1; x = x + 1) {
+        let cell: vec3i = c + vec3i(x, y, z);
+        let r: vec3f = rand3(cell);
+        let feature: vec3f = vec3f(cell) + vec3f(0.15) + r * 0.7;
+        let dist: f32 = length(p - feature);
+        if (dist < best) {
+          next = best;
+          best = dist;
+          id = r.x;
+        } else if (dist < next) {
+          next = dist;
+        }
+      }
+    }
+  }
+  return vec3f(best, next - best, id);
+}

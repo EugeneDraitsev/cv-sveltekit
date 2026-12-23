@@ -2,11 +2,13 @@ import type { Backend, GpuBuffer, Pipeline, Texture, UniformBuffer } from '../gp
 import { BlockData } from '../gpu/blocks';
 import { GalaxyBlock, PostBlock, SystemBlock } from './blocks';
 import {
+  backgroundProgram,
+  bakeSkyProgram,
   bakeVolumeProgram,
   bloomProgram,
   compositeProgram,
-  galaxySkyProgram,
   galaxyStarsProgram,
+  galaxyVolumeProgram,
   skyStarsProgram,
   systemProgram,
   systemStarsProgram,
@@ -19,8 +21,10 @@ import type { PlanetData } from '../world/system';
 
 export interface FrameDesc {
   galaxy: BlockData<typeof GalaxyBlock.fields>;
-  /** Draw the volume / galaxy stars / sky stars / markers. */
-  volume: boolean;
+  /** Draw the background (sky, nebulae, galaxy) / galaxy stars / sky stars / markers. */
+  background: boolean;
+  /** Resolution of the galaxy's volume march, as a share of the frame's. */
+  volumeScale: number;
   galaxyStars: boolean;
   skyStars: boolean;
   markers: boolean;
@@ -47,9 +51,11 @@ export class Renderer {
   private hdr!: Texture;
   private blooms: Texture[] = [];
   private volume!: Texture;
+  private skyField!: Texture;
+  private march: Texture | null = null;
   private planetTex: Texture;
   private pipelines!: Record<
-    'galaxy' | 'stars' | 'systems' | 'sky' | 'system' | 'bloom' | 'composite',
+    'march' | 'background' | 'stars' | 'systems' | 'sky' | 'system' | 'bloom' | 'composite',
     Pipeline
   >;
   private galaxyUniform: UniformBuffer;
@@ -83,14 +89,16 @@ export class Renderer {
   }
 
   /**
-   * Compile the space pipelines and bake the galaxy. Progress is reported as
+   * Compile the space pipelines, bake the galaxy and the gas of the deep sky. Progress is reported as
    * the share of shader source compiled so far, a fair proxy for driver time.
    */
   async init(onProgress?: (fraction: number) => void) {
     const b = this.backend;
     const programs = [
       bakeVolumeProgram(),
-      galaxySkyProgram(),
+      bakeSkyProgram(),
+      galaxyVolumeProgram(),
+      backgroundProgram(),
       galaxyStarsProgram(),
       systemStarsProgram(),
       skyStarsProgram(),
@@ -100,16 +108,17 @@ export class Renderer {
     ];
     const total = programs.reduce((sum, desc) => sum + desc.code.length, 0);
     let done = 0;
-    const [bake, galaxy, stars, systems, sky, system, bloom, composite] = await Promise.all(
-      programs.map((desc) =>
-        b.createPipeline(desc).then((pipeline) => {
-          done += desc.code.length;
-          onProgress?.(done / total);
-          return pipeline;
-        }),
-      ),
-    );
-    this.pipelines = { galaxy, stars, systems, sky, system, bloom, composite };
+    const [bake, bakeSky, march, background, stars, systems, sky, system, bloom, composite] =
+      await Promise.all(
+        programs.map((desc) =>
+          b.createPipeline(desc).then((pipeline) => {
+            done += desc.code.length;
+            onProgress?.(done / total);
+            return pipeline;
+          }),
+        ),
+      );
+    this.pipelines = { march, background, stars, systems, sky, system, bloom, composite };
     this.volume = b.createTexture({
       width: this.atlasSize[0],
       height: this.atlasSize[1],
@@ -117,19 +126,27 @@ export class Renderer {
       render: true,
       label: 'galaxy volume atlas',
     });
-    // Bake the field once; it never changes afterwards.
-    const data = new BlockData(GalaxyBlock);
-    data.vec('volume', this.volumeDims).set('atlas', this.atlasSize[0], this.atlasSize[1], 1, 1);
-    b.writeUniform(this.galaxyUniform, data.data);
-    b.beginFrame();
-    const pass = b.beginPass({
-      color: [this.volume],
-      clearColor: [0, 0, 0, 0],
-      label: 'bake volume',
+    this.skyField = b.createTexture({
+      width: this.quality.skyMap,
+      height: this.quality.skyMap,
+      format: 'rgba16float',
+      render: true,
+      label: 'sky gas',
     });
-    pass.draw({ pipeline: bake, uniforms: [this.galaxyUniform], count: 3 });
-    pass.end();
-    b.endFrame();
+    // Bake both fields once; they never change afterwards. A uniform buffer
+    // takes one upload per frame, so each bake is a frame of its own.
+    const data = new BlockData(GalaxyBlock);
+    const bakeInto = (target: Texture, pipeline: Pipeline, label: string) => {
+      data.vec('volume', this.volumeDims).set('atlas', target.width, target.height, 1, 1);
+      b.writeUniform(this.galaxyUniform, data.data);
+      b.beginFrame();
+      const pass = b.beginPass({ color: [target], clearColor: [0, 0, 0, 0], label });
+      pass.draw({ pipeline, uniforms: [this.galaxyUniform], count: 3 });
+      pass.end();
+      b.endFrame();
+    };
+    bakeInto(this.volume, bake, 'bake volume');
+    bakeInto(this.skyField, bakeSky, 'bake sky');
   }
 
   /**
@@ -192,6 +209,27 @@ export class Renderer {
     }
   }
 
+  /**
+   * The target of the volume march, a share of the frame's size. It is only
+   * replaced when that share really changes, so no flight reallocates it
+   * frame after frame.
+   */
+  private marchTarget(scale: number) {
+    const width = Math.max(1, Math.ceil(this.width * scale));
+    const height = Math.max(1, Math.ceil(this.height * scale));
+    if (this.march?.width !== width || this.march.height !== height) {
+      if (this.march) this.backend.destroyTexture(this.march);
+      this.march = this.backend.createTexture({
+        width,
+        height,
+        format: 'rgba16float',
+        render: true,
+        label: 'galaxy march',
+      });
+    }
+    return this.march;
+  }
+
   /** Instance data for the explorable systems: 12 floats per system. */
   setMarkers(data: Float32Array) {
     const b = this.backend;
@@ -216,12 +254,23 @@ export class Renderer {
 
     const p = this.pipelines;
     b.beginFrame();
-    const scene = b.beginPass({ color: [this.hdr], clearColor: [0, 0, 0, 1], label: 'scene' });
-    if (frame.volume) {
-      scene.draw({
-        pipeline: p.galaxy,
+    if (frame.background) {
+      const target = this.marchTarget(frame.volumeScale);
+      const pass = b.beginPass({ color: [target], clearColor: [0, 0, 0, 0], label: 'volume' });
+      pass.draw({
+        pipeline: p.march,
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
+        count: 3,
+      });
+      pass.end();
+    }
+    const scene = b.beginPass({ color: [this.hdr], clearColor: [0, 0, 0, 1], label: 'scene' });
+    if (frame.background && this.march) {
+      scene.draw({
+        pipeline: p.background,
+        uniforms: [this.galaxyUniform],
+        textures: [this.volume, this.skyField, this.march],
         count: 3,
       });
     }
@@ -229,7 +278,7 @@ export class Renderer {
       scene.draw({
         pipeline: p.sky,
         uniforms: [this.galaxyUniform],
-        count: 6,
+        count: 3,
         instances: this.quality.skyStars,
       });
     }
@@ -238,7 +287,7 @@ export class Renderer {
         pipeline: p.stars,
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
-        count: 6,
+        count: 3,
         instances: this.quality.stars,
       });
     }
@@ -248,7 +297,7 @@ export class Renderer {
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
         vertexBuffers: [this.markerBuffer],
-        count: 6,
+        count: 3,
         instances: this.markerCount,
       });
     }

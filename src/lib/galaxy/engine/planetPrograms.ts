@@ -6,6 +6,7 @@ import PLANET from '../shaders/planet.wgsl?raw';
 import ATMOSPHERE from '../shaders/atmosphere.wgsl?raw';
 import SURFACE from '../shaders/surface.wgsl?raw';
 import TERRAIN from '../shaders/terrain.wgsl?raw';
+import WEATHER from '../shaders/weather.wgsl?raw';
 
 const LIB = `${COMMON}\n${NOISE}\n${PLANET}\n${ATMOSPHERE}\n${SURFACE}\n${TERRAIN}`;
 const planetUniform = [{ name: 'pl', block: PlanetBlock }];
@@ -350,6 +351,7 @@ fn vs(vsIn: VertexIn) -> Varyings {
 export const atmosphereProgram = (): PipelineDesc => ({
   label: 'atmosphere',
   code: `${LIB}
+${WEATHER}
 fn vs(vsIn: VertexIn) -> Varyings {
   var o: Varyings;
   let p: vec2f = fullscreenPosition(vsIn.vertexIndex);
@@ -418,6 +420,27 @@ fn fs(fsIn: Varyings) -> FragOut {
     let sc: Scatter = scatterAlong(ro, rd, tMax, air, sun, sunColor, pl.sun1.xyz, sunColor1, steps);
     color = scene * sc.transmittance + sc.light;
   }
+  // The night sky's own lights and the day's bows and halos; the ground and
+  // the clouds hide them.
+  let up: vec3f = normalize(ro);
+  let aloft: f32 = 1.0 - smoothstep(0.02, 0.06, pl.state.x);
+  if (planet.giant < 0.5 && air.density > 0.0 && aloft > 0.0 && dot(rd, up) > -0.05) {
+    let open: f32 = select(1.0 - cloud.a, 0.0, stored.w > 0.5) * aloft;
+    let night: f32 = 1.0 - smoothstep(0.05, 0.5, pl.state.y);
+    if (night > 0.0 && open > 0.0) {
+      color = color + meteors(rd, up) * (night * open);
+      if (pl.aurora.w > 0.0) {
+        let dither: f32 = fract(52.9829189 * fract(dot(fsIn.position.xy, vec2f(0.06711056, 0.00583715))));
+        color = color + auroraAbove(ro, rd, dither) * (night * open);
+      }
+    }
+    if (pl.weather.y > 0.0 && pl.state.y > 0.0) {
+      // A bow hangs in front of far hills as well, never of near ground.
+      let deep: f32 = select(1.0, smoothstep(0.004, 0.02, stored.x), stored.w > 0.5);
+      let shine: vec3f = sunColor * sunTransmittance(ro, sun, air);
+      color = color + skyOptics(rd, sun, up) * shine * (pl.weather.y * deep * aloft);
+    }
+  }
   // Mid hand-off the scene already holds the orbital sphere with its own air.
   o.color0 = vec4f(mix(scene, color, pl.handoff.x), 1.0);
   return o;
@@ -430,4 +453,93 @@ fn fs(fsIn: Varyings) -> FragOut {
   ],
   varyings: [{ name: 'ndc', type: 'vec2f' }],
   outputs: [{ format: 'rgba16float' }],
+});
+
+/** Snow, rain, embers, spores… round the camera, over the finished air. */
+export const weatherProgram = (): PipelineDesc => ({
+  label: 'weather',
+  code: `${LIB}
+${WEATHER}
+fn vs(vsIn: VertexIn) -> Varyings {
+  var o: Varyings;
+  let id: u32 = u32(vsIn.instanceIndex);
+  let h: vec4f = vec4f(rand01(id * 4u + 11u), rand01(id * 4u + 12u), rand01(id * 4u + 13u), rand01(id * 4u + 14u));
+  let kind: i32 = i32(pl.weather.x + 0.5);
+  let side: f32 = pl.weather.z;
+  let time: f32 = pl.viewport.z;
+  let m: Mote = moteOf(kind, h.w);
+  // Every particle repeats once per box; wrapped round the eye, the box
+  // seems endless.
+  let sway: vec3f = vec3f(sin(time * 0.9 + h.x * 40.0), sin(time * 0.7 + h.y * 40.0) * 0.4, cos(time * 0.8 + h.z * 40.0)) * m.wander;
+  let q: vec3f = h.xyz * side + m.velocity * time + sway - pl.weatherEye.xyz;
+  let p: vec3f = (fract(q / side) - vec3f(0.5)) * side;
+  let up: vec3f = normalize(pl.eye.xyz);
+  let world: vec3f = pl.weatherEast.xyz * p.x + up * p.y + pl.weatherNorth.xyz * p.z;
+  let dist: f32 = max(length(world), 0.001);
+  let edge: vec3f = abs(p) / side;
+  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(0.5, 1.6, dist);
+  // Never thinner than a pixel: fainter instead.
+  let pixel: f32 = dist * pl.eye.w * 2.0 / pl.viewport.y;
+  let size: f32 = max(m.size, pixel * 0.7);
+  let corner: vec2f = vec2f(f32(vsIn.vertexIndex & 1u), f32((vsIn.vertexIndex >> 1u) & 1u)) * 2.0 - vec2f(1.0);
+  var along: vec3f = pl.up.xyz;
+  var across: vec3f = pl.right.xyz;
+  var reach: f32 = size;
+  var width: f32 = size;
+  if (m.stretch > 0.0) {
+    let v: vec3f = m.velocity;
+    along = normalize(pl.weatherEast.xyz * v.x + up * v.y + pl.weatherNorth.xyz * v.z);
+    across = normalize(cross(along, world));
+    reach = size + m.stretch;
+  } else if (kind == 6) {
+    // Petals tumble.
+    let spin: f32 = time * (1.5 + h.x * 2.0) + h.y * TAU;
+    along = pl.up.xyz * cos(spin * 0.6) + pl.right.xyz * sin(spin * 0.6);
+    across = pl.right.xyz * cos(spin * 0.6) - pl.up.xyz * sin(spin * 0.6);
+    width = size * (0.25 + 0.75 * abs(sin(spin)));
+    reach = size * 0.7;
+  }
+  let meters: f32 = pl.weatherColor.w;
+  let rel: vec3f = (world + along * corner.y * reach + across * corner.x * width) / meters;
+  o.position = select(vec4f(2.0, 2.0, 2.0, 1.0), viewClip(rel), dot(rel, pl.forward.xyz) > 0.0 && fade > 0.0);
+  o.uv = corner;
+  o.dist = dist / meters;
+  let row: i32 = i32(pl.info.x);
+  let air: Air = loadAir(row);
+  let sun: vec3f = pl.sun0.xyz;
+  let sunLight: vec3f = pl.sun0Color.rgb * sunTransmittance(pl.eye.xyz, sun, air) * smoothstep(-0.03, 0.03, dot(up, sun));
+  let light: vec3f = sunLight * 0.42 + skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up);
+  var strength: f32 = fade * min(m.size / size, 1.0);
+  if (kind == 2) {
+    strength = strength * 0.3;
+  }
+  if (kind == 7) {
+    // Each firefly keeps its own slow beat.
+    strength = strength * smoothstep(0.1, 0.8, sin(time * (0.8 + h.x) + h.y * TAU));
+  }
+  let shone: vec3f = pl.weatherColor.rgb * mix(light, vec3f(2.6), m.glow);
+  o.tint = vec4f(shone * strength, strength * (1.0 - m.glow));
+  return o;
+}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  let stored: vec4f = textureLoad(distTex, vec2i(floor(fsIn.position.xy)), 0);
+  let hidden: bool = stored.w > 0.5 && stored.x < fsIn.dist;
+  let d: f32 = length(fsIn.uv);
+  let soft: f32 = select(1.0 - smoothstep(0.25, 1.0, d), 0.0, hidden);
+  o.color0 = fsIn.tint * (soft * pl.handoff.x);
+  return o;
+}`,
+  uniforms: planetUniform,
+  textures: [
+    { name: 'distTex', kind: 'unfilterable' },
+    { name: 'planetTex', kind: 'unfilterable' },
+  ],
+  varyings: [
+    { name: 'uv', type: 'vec2f' },
+    { name: 'dist', type: 'f32' },
+    { name: 'tint', type: 'vec4f' },
+  ],
+  topology: 'triangle-strip',
+  outputs: [{ format: 'rgba16float', blend: 'premultiplied' }],
 });
