@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { orbitPose, poseBasis } from './camera';
+import { orbitPose, planDetour, poseBasis } from './camera';
 import { jumpPath } from './jump';
-import { dot, length, sub, type Vec3 } from './math';
+import { add, dot, length, sub, type Vec3 } from './math';
 
 const STARS: [Vec3, Vec3][] = [
   [
@@ -48,6 +48,26 @@ describe('jumps between stars', () => {
       }
     });
   }
+
+  it('go round the planet the camera circled', () => {
+    const a: Vec3 = [0, 0, 0];
+    const b: Vec3 = [9, 0, 0];
+    // Between the star and the planet, which hides the way out.
+    const planet = { position: add(a, [0.004, 0, 0]), radius: 0.0001 };
+    const from = orbitPose(planet.position, -Math.PI / 2, 0, 0.00048, 0, 42);
+    const path = jumpPath(from, orbitPose(b, 2, 0.4, 0.012, 0, 42), a, b);
+    const eye = (t: number) => path.pose(t * path.middle).eye;
+    const detour = planDetour(
+      Array.from({ length: 65 }, (_, i) => ({ eye: eye(i / 64), bodies: [planet] })),
+    );
+    const nearest = (at: (t: number) => Vec3) =>
+      Math.min(
+        ...Array.from({ length: 2001 }, (_, i) => length(sub(at(i / 2000), planet.position))),
+      ) / planet.radius;
+    expect(nearest(eye)).toBeLessThan(0.5);
+    expect(nearest((t) => add(eye(t), detour(t)))).toBeGreaterThan(1.2);
+    expect(detour(0)).toEqual([0, 0, 0]);
+  });
 
   it('look at the destination on the way', () => {
     const [a, b] = STARS[0];

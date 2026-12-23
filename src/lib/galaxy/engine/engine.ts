@@ -862,12 +862,18 @@ export class Engine {
     const arrival = orbitPose([0, 0, 0], view.yaw, view.pitch, view.distance, 0, view.fov);
     const to: Pose = { ...arrival, eye: add(starB, scale(arrival.eye, kB)) };
     const jump = jumpPath(from, to, starA, starB);
+    // A star behind the camera takes a moment longer to turn to.
+    const duration = JUMP_SECONDS + 0.5 * (1 + dot(start.forward, normalize(back)));
+    // The path only knows the two stars. The planet the camera circled may
+    // stand right in the way out.
+    const leaving = (t: number) => scale(sub(jump.pose(t).eye, starA), 1 / kA);
+    const detour = this.detourFor(duration * jump.middle, -1, (t) => leaving(t * jump.middle));
     let arrived = false;
     const local = (t: number): Pose => {
       const pose = jump.pose(t);
       return arrived
         ? { ...pose, eye: scale(sub(pose.eye, starB), 1 / kB) }
-        : { ...pose, eye: scale(sub(pose.eye, starA), 1 / kA) };
+        : { ...pose, eye: add(leaving(t), detour(t / jump.middle)) };
     };
     this.systemRig.follow = null;
     this.startFlight({
@@ -876,8 +882,7 @@ export class Engine {
       to: arrival,
       path: local,
       label: `Jumping to ${next.name}`,
-      // A star behind the camera takes a moment longer to turn to.
-      duration: JUMP_SECONDS + 0.5 * (1 + dot(start.forward, normalize(back))),
+      duration,
       // The galaxy lights up around the camera between the stars.
       presence: (t) => 1 - 0.9 * smoothstep(0.08, 0.42, t) * (1 - smoothstep(0.58, 0.92, t)),
       // Midway both suns are points of light: swap one system for the other.
