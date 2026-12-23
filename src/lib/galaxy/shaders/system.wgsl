@@ -116,7 +116,11 @@ fn shadeStar(i: i32, rd: vec3f, t: f32) -> vec3f {
   let spots: f32 = smoothstep(0.62, 0.72, fbm(q * 0.35 + vec3f(f32(i) * 7.0), 3) + 0.25);
   let limb: f32 = 0.42 + 0.58 * pow(mu, 0.55);
   let warm: vec3f = mix(starLight(i), starLight(i) * vec3f(1.15, 0.72, 0.45), 1.0 - mu);
-  return warm * limb * gran * (1.0 - spots * 0.75) * 3.2;
+  // Cool stars glow far fainter than hot ones, so their colour shows.
+  let light: vec3f = starLight(i);
+  let cool: f32 = 1.0 - clamp(light.b / max(light.r, 0.001), 0.0, 1.0);
+  let bright: f32 = mix(3.2, 0.95, smoothstep(0.35, 0.95, cool));
+  return warm * limb * gran * (1.0 - spots * 0.75) * bright * sys.glare.z;
 }
 
 // A black hole and its disk of falling gas. Light is traced through the bent
@@ -329,7 +333,11 @@ fn starGlow(rd: vec3f, limit: f32) -> vec3f {
     let outside: f32 = max(d - 1.0, 0.0);
     let corona: f32 = exp(-outside * 4.0) * 0.55 * smoothstep(0.98, 1.02, d) + exp(-outside * 1.1) * 0.12 * streak;
     let halo: f32 = 0.018 / (1.0 + outside * outside * 0.35);
-    glow = glow + starLight(i) * (corona + halo) * smoothstep(0.97, 1.0, d) + starLight(i) * point * 6.0 * step(1.5, pixel);
+    // Gone well before the ray points a right angle away from the star, or the
+    // glow would end there in a line right across the sky.
+    let facing: f32 = smoothstep(0.1, 0.75, along / length(center));
+    let glare: f32 = select(sys.glare.y, sys.glare.x, i == 0) * facing;
+    glow = glow + starLight(i) * (corona + halo) * smoothstep(0.97, 1.0, d) * glare + starLight(i) * point * 6.0 * step(1.5, pixel);
   }
   return glow;
 }
@@ -339,14 +347,19 @@ fn moonColor(m: i32, n: vec3f) -> vec3f {
   let seed: vec4f = planetTexel(row, 0);
   let base: vec3f = planetTexel(row, 1).rgb;
   let p: vec3f = n * 6.0 + seed.xyz;
-  var shade: f32 = 0.75 + fbm(p, 4) * 0.4;
+  // x = mottling, y = dark plains, z = sulphur stains.
+  var sums: vec3f = vec3f(0.0);
+  for (var i: i32 = 0; i < 3; i = i + 1) {
+    sums[i] = fbm(select(select(p * 1.5, p * 0.4 + vec3f(3.0), i == 1), p, i == 0), select(3, 4, i == 0));
+  }
+  var shade: f32 = 0.75 + sums.x * 0.4;
   let crater: vec2f = cellular(p * 0.9);
   let r: f32 = crater.x / (0.25 + crater.y * 0.25);
   shade = shade - (1.0 - smoothstep(0.6, 1.0, r)) * 0.18 * step(0.3, crater.y) + exp(-pow((r - 1.0) / 0.15, 2.0)) * 0.1;
-  let maria: f32 = smoothstep(0.1, 0.3, fbm(p * 0.4 + vec3f(3.0), 3));
+  let maria: f32 = smoothstep(0.1, 0.3, sums.y);
   var c: vec3f = base * shade * (1.0 - maria * 0.35);
   if (seed.w > 1.5 && seed.w < 2.5) {
-    c = mix(c, vec3f(0.95, 0.75, 0.2), smoothstep(0.2, 0.5, fbm(p * 1.5, 3) + 0.2) * 0.6);
+    c = mix(c, vec3f(0.95, 0.75, 0.2), smoothstep(0.2, 0.5, sums.z + 0.2) * 0.6);
   }
   return c;
 }
@@ -451,7 +464,6 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
     var normal: vec3f = worldN;
     var spec: f32 = 0.0;
     var emission: vec3f = vec3f(0.0);
-    let climate: vec2f = planetClimate(n, planet);
     if (planet.giant > 0.5) {
       albedo = gasColor(row, planet, n, sys.viewport.z);
     } else {
@@ -459,7 +471,8 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
       // derivatives of this height, and finer octaves flip it pixel by pixel
       // into a checkerboard, worst at the low render scales phones use.
       let octaves: i32 = clamp(i32(log2(0.0238 / max(footprint, 0.000001))) + 1, 2, 8);
-      let h: f32 = terrainHeight(row, planet, n, octaves);
+      let ground: vec3f = terrainAt(row, planet, n, octaves);
+      let h: f32 = ground.x;
       let hx: f32 = dpdxFine(h);
       let hy: f32 = dpdyFine(h);
       let px: vec3f = dpdxFine(p);
@@ -491,7 +504,7 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
           normal = normalize(worldN - g / max(1.0, length(g) * 1.4));
         }
         let slope: f32 = clamp(1.0 - dot(normal, worldN), 0.0, 1.0) * 6.0 * resolved;
-        let m: Material = surfaceMaterial(row, planet, n, max(h, 0.0), slope, climate, detail * 0.5);
+        let m: Material = surfaceMaterial(row, planet, n, max(h, 0.0), slope, ground.yz, detail * 0.5);
         albedo = m.albedo;
         emission = m.emission;
       }

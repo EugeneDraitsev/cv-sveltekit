@@ -50,12 +50,36 @@ fn fs(fsIn: Varyings) -> FragOut {
   let n: vec3f = normalize(c.xyz + delta);
   let row: i32 = i32(pl.info.x);
   let planet: Planet = loadPlanet(row);
-  let h: f32 = terrainHeight(row, planet, n, i32(fl.params.z));
-  let climate: vec2f = planetClimate(n, planet);
-  let fm: FloraMix = floraMix(row, planet, climate, kind, kind < 0);
+  let meters: f32 = planetTexel(row, 2).y * 100000.0;
+  // The ground here and three metres off to two sides, for the slope: one
+  // loop, so the whole terrain function is compiled into the shader once.
+  let reach: f32 = 3.0 / meters;
+  let side: vec3f = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
+  var fm: FloraMix;
+  var grove: f32 = 0.0;
+  var present: f32 = 0.0;
+  var h: f32 = 0.0;
+  var rise: vec2f = vec2f(0.0);
+  for (var i: i32 = 0; i < 3; i = i + 1) {
+    // Nothing grows here, or it does not mind a slope.
+    if (i > 0 && (present < 0.5 || kind == 30)) {
+      break;
+    }
+    var at: vec3f = n;
+    if (i == 1) {
+      at = normalize(n + side * reach);
+    } else if (i == 2) {
+      at = normalize(n + cross(n, side) * reach);
+    }
+    let ground: vec3f = terrainAt(row, planet, at, i32(fl.params.z));
+    if (i > 0) {
+      rise[i - 1] = ground.x;
+      continue;
+    }
+    h = ground.x;
+    fm = floraMix(row, planet, ground.yz, kind, kind < 0);
   // Plants grow in groves, thickets and meadows with clearings between them;
   // the mean density stays roughly what the biome asks for.
-  let meters: f32 = planetTexel(row, 2).y * 100000.0;
   var patchSize: f32 = 26.0;
   if (kind < 0) {
     patchSize = 16.0;
@@ -66,18 +90,15 @@ fn fs(fsIn: Varyings) -> FragOut {
   }
   let pm: vec3f = n * (meters / patchSize) + vec3f(f32(kind) * 17.3);
   let clump: f32 = gnoise(pm) + gnoise(pm * 2.7) * 0.35;
-  let grove: f32 = 0.18 + 1.55 * smoothstep(-0.32, 0.38, clump + (fm.density - 0.4) * 0.5);
-  var present: f32 = select(0.0, 1.0, jitter.z < fm.density * grove);
+  grove = 0.18 + 1.55 * smoothstep(-0.32, 0.38, clump + (fm.density - 0.4) * 0.5);
+  present = select(0.0, 1.0, jitter.z < fm.density * grove);
   if (pl.clip.w > 0.5 && h < 0.0) {
     present = 0.0;
   }
+  }
   if (present > 0.5 && kind != 30) {
     // Nothing roots on a wall; what people built stood on level ground.
-    let reach: f32 = 3.0 / meters;
-    let side: vec3f = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
-    let hs: f32 = terrainHeight(row, planet, normalize(n + side * reach), i32(fl.params.z));
-    let ht: f32 = terrainHeight(row, planet, normalize(n + cross(n, side) * reach), i32(fl.params.z));
-    let steep: f32 = length(vec2f(hs - h, ht - h)) / reach;
+    let steep: f32 = length(rise - vec2f(h)) / reach;
     let limit: f32 = select(select(1.0, 1.5, isStone(kind)), 0.3, kind == 31 || kind == 32);
     present = select(0.0, 1.0, steep < limit * (0.8 + jitter.w * 0.4));
   }
@@ -185,7 +206,12 @@ fn fs(fsIn: Varyings) -> FragOut {
     normal = -normal;
   }
   let sunLight: vec3f = pl.sun0Color.rgb * sunTransmittance(p, sun, air) * smoothstep(-0.03, 0.03, dot(up, sun));
-  let ambient: vec3f = skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up) + sunLight * max(dot(up, sun), 0.0) * 0.05;
+  var sunLight1: vec3f = vec3f(0.0);
+  if (pl.sun1.w > 0.0) {
+    sunLight1 = pl.sun1Color.rgb * sunTransmittance(p, pl.sun1.xyz, air) * smoothstep(-0.03, 0.03, dot(up, pl.sun1.xyz));
+  }
+  let bounce: vec3f = (sunLight * max(dot(up, sun), 0.0) + sunLight1 * max(dot(up, pl.sun1.xyz), 0.0)) * 0.05;
+  let ambient: vec3f = skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up) + bounce;
   let grain: f32 = fract(sin(dot(floor(fsIn.rel * 9000.0), vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
   var albedo: vec3f = fsIn.tint;
   var emission: vec3f = vec3f(0.0);
@@ -212,8 +238,8 @@ fn fs(fsIn: Varyings) -> FragOut {
   // Leaves let light through: backlit foliage glows softly.
   let translucency: f32 = select(0.0, pow(max(dot(viewDir, sun), 0.0), 3.0) * 0.6, part > 0.5 && part < 1.5);
   let ao: f32 = 0.5 + 0.5 * clamp(fsIn.info.w + fsIn.info.y * 0.5, 0.0, 1.0);
-  let shade: f32 = sunShadow(fsIn.rel, ndl);
-  var color: vec3f = albedo * (sunLight * (ndl + translucency) * shade + ambient * ao);
+  let shade: f32 = sunShadow(fsIn.rel, normal);
+  var color: vec3f = albedo * (sunLight * (ndl + translucency) * shade + sunLight1 * max(dot(normal, pl.sun1.xyz), 0.0) + ambient * ao);
   let darkness: f32 = 1.0 - smoothstep(0.0, 0.15, luminance(sunLight) * max(dot(up, sun), 0.0));
   color = color + emission * (0.2 + darkness * 0.8);
   if (kind == 16 || kind == 15) {

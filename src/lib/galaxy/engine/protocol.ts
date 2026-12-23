@@ -91,7 +91,7 @@ export interface CatalogEntry {
   subtitle: string;
   /** CSS colour of its star. */
   tint: string;
-  /** A black hole or a pulsar. */
+  /** One of the rare sights: a black hole, a pulsar or a system in a nebula. */
   special: boolean;
 }
 

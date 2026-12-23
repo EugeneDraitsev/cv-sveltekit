@@ -1,3 +1,36 @@
+# Performance — faster start, December 23, 2026
+
+The wait for the galaxy was mostly the wait for its shaders.
+
+| Cold start, WebGPU on SwiftShader                    | Before  | After   |
+| ---------------------------------------------------- | ------- | ------- |
+| Page open to first frame, localhost                  | 2276 ms | 357 ms  |
+| Galaxy visible over a shaped link (40 ms, 20 Mbit/s) | 2.9 s   | 0.9 s   |
+| Shaders of the first frame, from device to ready     | 2094 ms | 166 ms  |
+| All 18 pipelines, one after another                  | 7249 ms | 2044 ms |
+
+Medians of three runs (the last row: a single pass) with a fresh profile and no shader cache.
+SwiftShader compiles on the CPU, so read these as proportions; a real driver has not been timed.
+
+- **Noise is called once, not dozens of times.** Shader compilers paste a function in at every
+  call. Sixteen relief styles with their own calls to the same noise turned the placement of plants
+  into some 180,000 tokens. The styles now gather their ingredients first, in loops with
+  a single call each, and combine them afterwards: 14,500 tokens, 3.2 s to 0.22 s. The same goes for
+  clouds, gas giants, seas and the ground. The rewrite was compared with the old functions on 4096
+  points per style and differed by 4e-7 at most.
+- **Then the relief itself changed.** Biome weights are now relative and cellular features fade out at
+  the borders of their cells: most planets used to have sheer walls where one biome cut into another.
+- **Only what is on screen compiles first.** Star systems compile behind the first frame of the
+  galaxy, then planets. A flight that outruns them slows to a drift until they are ready.
+- **Fewer round trips.** The worker starts downloading together with the interface instead of after
+  it, the WebGPU backend is part of it, the adapter is requested once, and pipelines no longer wait
+  for the compiler's messages unless they fail.
+
+Lighthouse 12.8.2 over plain HTTP/1.1 `vite preview` stays at 100 / 100 / 100 / 100 (mobile FCP
+1.4 s, LCP 1.5 s, TBT 0 ms, CLS 0; desktop 0.4 s, 0.5 s, 0 ms, 0).
+
+---
+
 # Performance — cheaper frames, December 23, 2026
 
 The nebulae, biomes and weather of this release had to pay for themselves.
@@ -21,7 +54,7 @@ comparing fill cost, not a frame rate. Planet frames measure the same as before 
 - **Plants are placed only when their grid moves** to another cell, not every frame.
 - **No backdrop blur over the scene.** The browser had to redo it for every frame behind it.
 - **Shaders ship without comments and indentation**, which takes 12 KB (gzip) off the worker. With
-  about half as many biomes again it is 142 KB plus the 24 KB WebGPU chunk (131 KB + 24 KB before).
+  about half as many biomes again it is 167 KB, WebGPU backend included (155 KB before).
 
 Lighthouse 12.8.2 over plain HTTP/1.1 `vite preview`: 100 / 100 / 100 / 100 on both presets
 (mobile FCP 1.4 s, LCP 1.5 s, TBT 10 ms, CLS 0; desktop 0.4 s, 0.5 s, 0 ms, 0). None of this was
@@ -91,8 +124,9 @@ numbers are a little worse, as before; compare like with like.
 
 ## Validation
 
-- `bun run test:unit` (93 tests): camera rigs, flights and jumps, weather, plant meshes, system
-  generation limits and determinism, noise and terrain continuity, landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
+- `bun run test:unit` (103 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
+  meshes, the census of the galaxy, system generation limits and determinism, noise and terrain
+  continuity (no tears), landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
   GLSL build of every pipeline.
 - `bun run test:e2e` (9 tests): routes, titles and landmarks, and the galaxy mounting on its
   own after load without page errors.
@@ -104,8 +138,8 @@ numbers are a little worse, as before; compare like with like.
 ## Known limits
 
 - Neighbouring terrain patches of different levels carry different noise octaves; where
-  they disagree by tens of metres, the crack-hiding skirt can show as a short wall. Stitching
-  or geomorphing would remove it.
+  they disagree by tens of metres, the crack-hiding skirt can show as a short wall, shaded like the
+  edge it hangs from. Stitching or geomorphing would remove it.
 - Touch emulation on a desktop GPU says nothing about phone frame rates. Profile a mid-range
   Android phone and an iPhone in flight, on landing and after a few minutes of thermal load
   before raising budgets.

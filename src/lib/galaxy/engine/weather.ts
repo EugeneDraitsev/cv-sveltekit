@@ -34,7 +34,8 @@ export class Weather {
   private north: Vec3 = [0, 0, 1];
   private planet: PlanetData | null = null;
 
-  update(dt: number, planet: PlanetData, biome: number, eye: Vec3) {
+  /** `height` is the eye's height above the ground below it, in metres. */
+  update(dt: number, planet: PlanetData, biome: number, eye: Vec3, height: number) {
     const up = normalize(eye);
     if (planet !== this.planet || !this.last) {
       this.planet = planet;
@@ -60,13 +61,12 @@ export class Weather {
 
     const drift = planet.biomes[biome]?.spec.drift;
     const wanted = drift && canDrift(drift[0], planet) ? drift : null;
-    const altitude = (Math.hypot(...eye) - 1) * planet.meters;
     let target = 0;
     if (wanted && (this.kind === wanted[0] || this.amount < 0.02)) {
       if (this.kind !== wanted[0]) this.travelled = [0, 0, 0];
       this.kind = wanted[0];
       this.color = srgbToLinear(hexToRgb(wanted[2]));
-      target = wanted[1] * (1 - smoothstep(REACH * 0.3, REACH, altitude));
+      target = wanted[1] * (1 - smoothstep(REACH * 0.3, REACH, height));
     }
     this.amount += (target - this.amount) * damp(1.6, dt);
   }

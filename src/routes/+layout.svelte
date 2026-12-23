@@ -7,6 +7,7 @@
   import { SITE_DATA } from '#lib/constants.ts';
   import { importAgain } from '#lib/importAgain.ts';
   import { startInsights } from '#lib/insights.ts';
+  import { warmWorker } from '#lib/galaxy/spare.ts';
   import Footer from '#lib/components/Footer.svelte';
   import '../global.css';
 
@@ -107,6 +108,7 @@
   async function loadGalaxy() {
     if (galaxyLoadStarted || !galaxyAllowed) return;
     galaxyLoadStarted = true;
+    warmWorker();
     try {
       const { GalaxyHero: Hero } = await importAgain(
         () => import('#lib/galaxy/ui/lazy.ts'),

@@ -181,7 +181,7 @@ fn deepSky(rd: vec3f) -> vec3f {
   stars = stars + starLayer(face, 34.0, 29.0, 0.6, 0.6, pixel);
   let field: f32 = galaxy.adapt.y;
   let base: vec3f = vec3f(0.00012, 0.00020, 0.00040);
-  return base + (clouds.rgb + (stars + farGalaxies(face, pixel)) * field) * clouds.w;
+  return base + (clouds.rgb * galaxy.screen.w + (stars + farGalaxies(face, pixel)) * (field * galaxy.screen.z)) * clouds.w;
 }
 
 // The reduced-resolution volume, read through a small tent so neither its
@@ -199,7 +199,7 @@ fn skyComposite(rdWorld: vec3f, uv: vec2f) -> vec3f {
   let rd: vec3f = lensed(rdWorld);
   let march: vec4f = volumeAtScreen(uv);
   // Inside a star system the eye adapts to the sun: the galaxy dims to a band.
-  let far: vec3f = (march.rgb + deepSky(skyFromWorld(rd)) * dustVeil(march.a)) * galaxy.adapt.x;
+  let far: vec3f = march.rgb * galaxy.adapt.x + deepSky(skyFromWorld(rd)) * dustVeil(march.a);
   let nebula: vec4f = systemNebula(rd);
   return far * nebula.a + nebula.rgb;
 }

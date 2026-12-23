@@ -63,12 +63,12 @@
 <style>
   .tune {
     position: absolute;
-    right: 1.25rem;
-    top: 3.6rem;
+    right: var(--bar-inset);
+    bottom: calc(var(--dock-bottom) + 2.7rem);
     z-index: 9;
     width: min(17rem, calc(100% - 2.5rem));
     /* Ends above the content that overlaps the hero; scroll for the rest. */
-    max-height: calc(100% - 3.6rem - var(--dock-bottom) - 0.75rem);
+    max-height: calc(100% - var(--overlay-top) - var(--dock-bottom) - 2.7rem);
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -114,11 +114,6 @@
     accent-color: var(--color-primary);
   }
   /* Narrow screens keep the dock in the bottom-right corner: stop above it. */
-  @media (max-width: 900px) {
-    .tune {
-      max-height: calc(100% - 3.6rem - var(--dock-bottom) - 3rem);
-    }
-  }
   select {
     width: 100%;
     margin-top: 0.25rem;

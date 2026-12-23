@@ -17,8 +17,7 @@
     type TouchFlight as TouchInput,
   } from '../engine/protocol';
   import Hud from './Hud.svelte';
-  import Dock from './Dock.svelte';
-  import Instrument from './Instrument.svelte';
+  import ControlBar from './ControlBar.svelte';
   import PlanetTags from './PlanetTags.svelte';
   import StarMap from './StarMap.svelte';
   import TouchFlight from './TouchFlight.svelte';
@@ -85,8 +84,6 @@
   // The visitor is working the scene (pointer or focus inside it): drags and
   // wheel steer the camera instead of scrolling the page.
   let engaged = $state(false);
-
-  const onDark = $derived(mode !== 'galaxy');
 
   function send(message: ToEngine) {
     host?.send(message);
@@ -515,54 +512,6 @@
     <PlanetTags {labels} {system} onGo={(index) => go('planet', index)} />
   {/if}
 
-  {#if mode !== 'galaxy' && system}
-    <nav class="crumbs" class:dim={travelling} aria-label="Where you are">
-      <button
-        type="button"
-        class="nav-back"
-        aria-label={mode === 'planet' ? 'Back to orbit' : 'Back to the galaxy'}
-        title={mode === 'planet' ? 'Back to orbit' : 'Back to the galaxy'}
-        onclick={() => send({ type: 'command', action: 'back' })}
-        disabled={travelling}
-      >
-        <Icon icon="mdi:arrow-left" width="18" height="18" />
-      </button>
-      <ol class="path">
-        <li>
-          <button type="button" onclick={() => go('galaxy')} disabled={travelling}>Galaxy</button>
-        </li>
-        {#if planet}
-          <li>
-            <button type="button" onclick={() => go('system', system!.index)} disabled={travelling}>
-              {system.name}
-            </button>
-          </li>
-        {/if}
-      </ol>
-      <span class="here" aria-current="location">
-        <b>{planet?.name ?? system.name}</b>
-        <small>
-          {planet
-            ? `${planet.label}${planet.biomes ? ` · ${planet.biomes} biomes` : ''}`
-            : system.subtitle}
-        </small>
-      </span>
-      {#if mode === 'planet' && !touch}
-        <button
-          type="button"
-          class="help"
-          aria-label="Flight controls: WASD fly, drag to look, Space or E up, C or Q down, Shift boost, wheel speed, F walk, T time-lapse, Escape to orbit"
-        >
-          <Icon icon="mdi:help-circle-outline" width="18" height="18" />
-          <span class="tip">
-            WASD fly · drag to look · Space/E up · C/Q down · Shift boost · wheel speed · F walk · T
-            time-lapse · Esc orbit
-          </span>
-        </button>
-      {/if}
-    </nav>
-  {/if}
-
   {#if mapOpen && !travelling}
     <StarMap
       systems={catalog}
@@ -572,20 +521,6 @@
       onGo={go}
       onClose={closeMap}
     />
-  {/if}
-
-  {#if keysShown && mode === 'planet' && !travelling && !mapOpen}
-    <p class="keys" aria-hidden="true" onanimationend={() => (keysShown = false)}>
-      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly</span>
-      <span>drag to look</span>
-      <span><kbd>Shift</kbd> boost</span>
-      <span><kbd>F</kbd> walk</span>
-      <span><kbd>Esc</kbd> orbit</span>
-    </p>
-  {/if}
-
-  {#if mode === 'planet' && !travelling && instrument}
-    <Instrument data={instrument} />
   {/if}
 
   {#if mode === 'planet' && touch && !travelling}
@@ -602,18 +537,19 @@
     <TunePanel {settings} onChange={updateSettings} onClose={closeTune} />
   {/if}
 
-  <Dock
+  <ControlBar
     {mode}
+    {system}
+    {planet}
+    {instrument}
+    busy={travelling}
+    destination={travelLabel}
     {expanded}
     {playing}
     {tuneOpen}
-    busy={travelling}
-    walking={instrument?.walking ?? false}
-    canWalk={!planet?.giant}
-    timeLapse={instrument?.timeLapse ?? false}
-    {onDark}
-    destination={travelLabel}
     mapOpen={mapOpen && !travelling}
+    keysShown={keysShown && mode === 'planet'}
+    onBack={() => send({ type: 'command', action: 'back' })}
     onExpand={toggleExpanded}
     onPlay={() => (playing = !playing)}
     onTune={() => {
@@ -627,6 +563,7 @@
       send({ type: 'key', phase: 'up', code: 'KeyF', shift: false });
     }}
     onTimeLapse={() => send({ type: 'command', action: 'timeLapse' })}
+    onKeysSeen={() => (keysShown = false)}
   />
 
   {#if failed}
@@ -645,13 +582,14 @@
     --frame-height: calc(100% + max(var(--frame-shift), calc(-1 * var(--frame-shift))));
     /* Dark glass for everything that floats over space. No backdrop blur: it
        would be redone for every frame of the scene behind it. */
-    --glass: rgb(12 14 24 / 0.8);
     --glass-solid: rgb(14 16 27 / 0.94);
     --glass-edge: rgb(233 236 246 / 0.13);
     --glass-ink: #e9ecf6;
     --glass-accent: #ffd9a0;
     --overlay-top: 3.4rem;
-    --dock-bottom: calc(var(--galaxy-inset-bottom) + 0.9rem);
+    --dock-bottom: calc(var(--galaxy-inset-bottom) + 0.6rem);
+    /* The control bar lines up with the content below (900px, 1rem inside). */
+    --bar-inset: max(1rem, calc(50% - 434px));
     position: relative;
     z-index: 0;
     height: var(--galaxy-height);
@@ -662,7 +600,8 @@
   /* The whole window: the page's content starts below it instead of on it. */
   .galaxy-app.expanded {
     --frame-shift: 0px;
-    --dock-bottom: 1.25rem;
+    --dock-bottom: 1rem;
+    --bar-inset: 1rem;
     height: 100dvh;
     margin-bottom: var(--galaxy-inset-bottom);
   }
@@ -689,165 +628,6 @@
   .galaxy-app[data-travelling='true'] .galaxy-canvas {
     pointer-events: none;
   }
-  /* One bar: back, the way here, and where you are. */
-  .crumbs {
-    position: absolute;
-    top: var(--overlay-top);
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 6;
-    display: flex;
-    align-items: center;
-    max-width: calc(100% - 2rem);
-    padding: 0.25rem;
-    border-radius: 999px;
-    border: 1px solid var(--glass-edge);
-    background: var(--glass);
-    box-shadow: 0 10px 28px rgb(0 0 0 / 0.28);
-    color: var(--glass-ink);
-    white-space: nowrap;
-    transition: opacity 200ms ease;
-  }
-  .crumbs.dim {
-    opacity: 0.55;
-  }
-  .crumbs button {
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    transition:
-      background-color 150ms ease,
-      color 150ms ease;
-  }
-  .nav-back,
-  .help {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 2.25rem;
-    height: 2.25rem;
-  }
-  .crumbs button:hover:not(:disabled) {
-    background: rgb(255 255 255 / 0.1);
-    color: var(--glass-accent);
-  }
-  .crumbs button:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--glass-accent) 70%, transparent);
-    outline-offset: 2px;
-  }
-  .crumbs button:disabled {
-    cursor: default;
-  }
-  .path {
-    display: flex;
-    margin: 0;
-    padding: 0 0 0 0.15rem;
-    list-style: none;
-    font-size: 0.75rem;
-    color: rgb(233 236 246 / 0.6);
-  }
-  .path li {
-    display: flex;
-    align-items: center;
-  }
-  .path li::after {
-    content: '/';
-    color: rgb(233 236 246 / 0.28);
-  }
-  .path button {
-    height: 2.25rem;
-    padding-inline: 0.55rem;
-  }
-  .here {
-    display: flex;
-    align-items: baseline;
-    gap: 0.6rem;
-    min-width: 0;
-    padding-inline: 0.55rem 0.9rem;
-  }
-  .here b {
-    font-size: 0.88rem;
-    font-weight: 600;
-    color: var(--glass-accent);
-  }
-  .here small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 0.72rem;
-    color: rgb(233 236 246 / 0.62);
-  }
-  .help {
-    position: relative;
-    margin-left: -0.35rem;
-    color: rgb(233 236 246 / 0.75);
-  }
-  .tip {
-    position: absolute;
-    top: calc(100% + 0.6rem);
-    right: -0.3rem;
-    width: max-content;
-    max-width: min(30rem, calc(100vw - 2rem));
-    padding: 0.5rem 0.85rem;
-    border-radius: 0.7rem;
-    border: 1px solid var(--glass-edge);
-    background: var(--glass-solid);
-    color: var(--glass-ink);
-    font-size: 0.72rem;
-    line-height: 1.5;
-    white-space: normal;
-    text-align: left;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 140ms ease;
-  }
-  .help:hover .tip,
-  .help:focus-visible .tip {
-    opacity: 1;
-    visibility: visible;
-  }
-  .keys {
-    position: absolute;
-    left: 50%;
-    bottom: calc(var(--dock-bottom) + 5.4rem);
-    transform: translateX(-50%);
-    z-index: 5;
-    display: flex;
-    align-items: baseline;
-    gap: 1.1rem;
-    margin: 0;
-    color: rgb(233 236 246 / 0.88);
-    font-size: 0.72rem;
-    white-space: nowrap;
-    text-shadow: 0 1px 6px rgb(0 0 0 / 0.8);
-    pointer-events: none;
-    animation: keys 9s ease both;
-  }
-  .keys kbd {
-    display: inline-block;
-    min-width: 1.35rem;
-    margin-right: 0.2rem;
-    padding: 0.08rem 0.35rem;
-    border: 1px solid rgb(233 236 246 / 0.3);
-    border-radius: 0.35rem;
-    background: var(--glass);
-    font: inherit;
-    font-size: 0.68rem;
-    text-align: center;
-  }
-  @keyframes keys {
-    0%,
-    100% {
-      opacity: 0;
-    }
-    8%,
-    88% {
-      opacity: 1;
-    }
-  }
   .galaxy-error {
     position: absolute;
     inset: auto 0 45% 0;
@@ -856,45 +636,10 @@
     color: var(--color-identifier);
     font-size: 0.8rem;
   }
-  /* Narrow screens: where you are becomes a small chip in the top-left
-     corner (the dock takes the bottom-right one), leaving the scene the
-     middle of the frame. */
   @media (max-width: 900px) {
     .galaxy-app {
       --overlay-top: 3rem;
-    }
-    .crumbs {
-      left: 0.75rem;
-      transform: none;
-      max-width: calc(100% - 1.5rem);
-    }
-    .path {
-      display: none;
-    }
-    .here {
-      flex-direction: column;
-      gap: 0;
-      padding-inline: 0.35rem 0.9rem;
-      line-height: 1.25;
-    }
-    .here b {
-      font-size: 0.8rem;
-    }
-    .here small {
-      max-width: 100%;
-      font-size: 0.68rem;
-    }
-    /* The chip hugs the left edge: open the tip from there. */
-    .help {
-      position: static;
-    }
-    .tip {
-      left: 0;
-      right: auto;
-      top: calc(100% + 0.5rem);
-    }
-    .keys {
-      display: none;
+      --bar-inset: 0.75rem;
     }
   }
 </style>

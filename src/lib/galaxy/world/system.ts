@@ -5,17 +5,33 @@
  */
 import { BIOMES, biomeById, type BiomeSpec } from './biomes';
 import { ARCHETYPES, ARCHETYPE_LIST, isGiant, type Archetype, type WaterKind } from './planetTypes';
+import { nebulaFor, type Nebula } from './nebula';
 import { chance, mulberry32, pick, pickWeighted, range, rangeInt, type Rng } from './rng';
 import { hexToRgb, jitterColor, kelvinRgb, mixRgb, type Rgb } from './color';
 
-export type StarClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
-/** What sits at the centre: an ordinary star or something stranger. */
+/**
+ * What sits at the centre of a system. Letters are main-sequence stars by
+ * spectral class; the rest is what stars turn into.
+ */
+export type StarType =
+  | 'O'
+  | 'B'
+  | 'A'
+  | 'F'
+  | 'G'
+  | 'K'
+  | 'M'
+  | 'giant'
+  | 'dwarf'
+  | 'pulsar'
+  | 'blackhole';
+/** How the renderer draws it. */
 export type StarKind = 'star' | 'blackhole' | 'pulsar';
 
 export interface StarData {
   name: string;
   kind: StarKind;
-  cls: StarClass;
+  type: StarType;
   temperature: number;
   /** Visual radius in system units. */
   radius: number;
@@ -150,6 +166,8 @@ export interface StarSystemData {
   subtitle: string;
   stars: StarData[];
   planets: PlanetData[];
+  /** The cloud the system sits in; most have none. */
+  nebula: Nebula | null;
   belt: BeltData | null;
   comet: CometData | null;
   /** Outer edge of the system in system units. */
@@ -228,42 +246,156 @@ function generateName(rng: Rng): string {
   return name;
 }
 
-const STAR_CLASSES: readonly (readonly [
-  { cls: StarClass; t: [number, number]; r: [number, number]; l: number },
-  number,
-])[] = [
-  [{ cls: 'M', t: [2900, 3700], r: [1.5, 1.9], l: 0.75 }, 28],
-  [{ cls: 'K', t: [3900, 5100], r: [1.8, 2.3], l: 0.88 }, 22],
-  [{ cls: 'G', t: [5300, 6000], r: [2.1, 2.6], l: 1 }, 20],
-  [{ cls: 'F', t: [6100, 7400], r: [2.4, 2.9], l: 1.1 }, 12],
-  [{ cls: 'A', t: [7600, 9800], r: [2.7, 3.3], l: 1.2 }, 9],
-  [{ cls: 'B', t: [11000, 18000], r: [3.1, 3.8], l: 1.35 }, 6],
-  [{ cls: 'O', t: [26000, 36000], r: [3.6, 4.4], l: 1.5 }, 3],
-];
+interface StarSpec {
+  label: string;
+  temperature: [number, number];
+  /** Visual radius in system units; real ones differ a thousandfold. */
+  radius: [number, number];
+  luminosity: number;
+  /** Chance of a companion star: the heavier, the likelier. */
+  binary: number;
+  /** How likely a planet here carries life or liquid water, 0..1. */
+  life: number;
+  color?: Rgb;
+}
 
-function makeStar(rng: Rng, name: string, companion: boolean): StarData {
-  const s = pickWeighted(rng, STAR_CLASSES);
-  const temperature = range(rng, s.t[0], s.t[1]);
+export const STAR_TYPES: Record<StarType, StarSpec> = {
+  M: {
+    label: 'Red dwarf',
+    temperature: [2900, 3700],
+    radius: [1.4, 1.8],
+    luminosity: 0.75,
+    binary: 0.12,
+    life: 1,
+  },
+  K: {
+    label: 'Orange dwarf',
+    temperature: [3900, 5100],
+    radius: [1.8, 2.3],
+    luminosity: 0.88,
+    binary: 0.16,
+    life: 1,
+  },
+  G: {
+    label: 'Sun-like star',
+    temperature: [5300, 6000],
+    radius: [2.1, 2.6],
+    luminosity: 1,
+    binary: 0.2,
+    life: 1,
+  },
+  F: {
+    label: 'Yellow-white star',
+    temperature: [6100, 7400],
+    radius: [2.4, 2.9],
+    luminosity: 1.1,
+    binary: 0.24,
+    life: 0.9,
+  },
+  A: {
+    label: 'White star',
+    temperature: [7600, 9800],
+    radius: [2.7, 3.3],
+    luminosity: 1.2,
+    binary: 0.3,
+    life: 0.3,
+  },
+  // Too short-lived for anything to grow around them.
+  B: {
+    label: 'Blue star',
+    temperature: [11000, 18000],
+    radius: [3.1, 3.8],
+    luminosity: 1.35,
+    binary: 0.45,
+    life: 0.04,
+  },
+  O: {
+    label: 'Blue supergiant',
+    temperature: [26000, 36000],
+    radius: [4.2, 5],
+    luminosity: 1.5,
+    binary: 0.55,
+    life: 0,
+  },
+  giant: {
+    label: 'Red giant',
+    temperature: [3300, 4300],
+    radius: [4.8, 6],
+    luminosity: 1.15,
+    binary: 0.15,
+    life: 0.12,
+  },
+  // Remnants: whatever lived here did not outlive its star.
+  dwarf: {
+    label: 'White dwarf',
+    temperature: [9000, 19000],
+    radius: [0.75, 0.95],
+    luminosity: 0.85,
+    binary: 0.2,
+    life: 0.04,
+  },
+  pulsar: {
+    label: 'Pulsar',
+    temperature: [20000, 30000],
+    radius: [1.1, 1.5],
+    luminosity: 1.2,
+    binary: 0.1,
+    life: 0,
+    color: [0.62, 0.8, 1],
+  },
+  blackhole: {
+    label: 'Black hole',
+    temperature: [6000, 7000],
+    radius: [2.6, 3.4],
+    luminosity: 1.15,
+    binary: 0.35,
+    life: 0,
+    color: [1, 0.72, 0.46],
+  },
+};
+
+const COMPANIONS = [
+  ['M', 60],
+  ['K', 26],
+  ['G', 14],
+] as const;
+
+function makeStar(rng: Rng, name: string, type: StarType, companion = false): StarData {
+  const spec = STAR_TYPES[type];
+  const temperature = range(rng, ...spec.temperature);
   return {
     name,
-    kind: 'star',
-    cls: s.cls,
+    kind: type === 'blackhole' || type === 'pulsar' ? type : 'star',
+    type,
     temperature,
-    radius: range(rng, s.r[0], s.r[1]) * (companion ? 0.55 : 1),
-    color: kelvinRgb(temperature),
-    luminosity: s.l * (companion ? 0.6 : 1),
+    radius: range(rng, ...spec.radius) * (companion ? 0.55 : 1),
+    color: spec.color ?? kelvinRgb(temperature),
+    luminosity: spec.luminosity * (companion ? 0.6 : 1),
     orbit: 0,
     orbitSpeed: 0,
     phase: 0,
   };
 }
 
-function archetypeFor(rng: Rng, zone: number): Archetype {
+/** Worlds that need a long, quiet life under a mild star. */
+const LIVING = new Set<Archetype>([
+  'terran',
+  'jungle',
+  'ocean',
+  'arid',
+  'taiga',
+  'alien',
+  'garden',
+  'primeval',
+  'luminous',
+]);
+
+function archetypeFor(rng: Rng, zone: number, life: number): Archetype {
   const entries = ARCHETYPE_LIST.map((a) => {
     const spec = ARCHETYPES[a];
     const [lo, hi] = spec.zone;
     const inside = zone >= lo - 0.08 && zone <= hi + 0.08;
-    return [a, inside ? spec.weight : 0.4] as const;
+    return [a, (inside ? spec.weight : 0.4) * (LIVING.has(a) ? life : 1)] as const;
   });
   return pickWeighted(rng, entries);
 }
@@ -332,9 +464,10 @@ function generatePlanet(
   index: number,
   count: number,
   orbit: number,
+  life: number,
 ): PlanetData {
   const zone = count > 1 ? index / (count - 1) : 0.5;
-  const archetype = archetypeFor(rng, zone * 0.85 + range(rng, -0.08, 0.12));
+  const archetype = archetypeFor(rng, zone * 0.85 + range(rng, -0.08, 0.12), life);
   const spec = ARCHETYPES[archetype];
   const giant = isGiant(archetype);
   const radius = giant ? range(rng, 1.5, 2.2) : range(rng, 0.6, 1.05);
@@ -459,24 +592,12 @@ function generatePlanet(
 }
 
 /**
- * The rarer sights of a system: black holes, pulsars, belts and comets. They
- * draw from a random stream of their own, so the planets of a seed stay the
- * same with or without them.
+ * Belts and comets. They draw from a random stream of their own, so the
+ * planets of a seed stay the same with or without them.
  */
 function addWonders(seed: number, system: StarSystemData) {
   const rng = mulberry32(Math.imul(seed, 668265263) ^ 0x2545f491);
   const primary = system.stars[0];
-  const roll = rng();
-  if (roll < 0.07) {
-    primary.kind = 'blackhole';
-    primary.color = [1, 0.72, 0.46];
-    primary.luminosity = 1.15;
-  } else if (roll < 0.13) {
-    primary.kind = 'pulsar';
-    primary.radius = Math.min(primary.radius, 1.5);
-    primary.color = [0.62, 0.8, 1];
-    primary.luminosity = 1.2;
-  }
   // A belt fits where two orbits leave room for one.
   if (chance(rng, 0.5)) {
     let best = 0;
@@ -516,32 +637,35 @@ function addWonders(seed: number, system: StarSystemData) {
       size: range(rng, 0.5, 0.95),
     };
   }
-  const { stars, planets } = system;
-  const heart =
-    primary.kind === 'blackhole'
-      ? 'Black hole'
-      : primary.kind === 'pulsar'
-        ? 'Pulsar'
-        : `${primary.cls}-class star`;
-  system.subtitle = `${heart}${stars.length > 1 ? ' · binary' : ''} · ${planets.length} planets`;
 }
 
 const cache = new Map<number, StarSystemData>();
 
+/** What the star map says about a system: a nebula first, if it has one. */
+export function chartLine({ nebula, stars, subtitle }: StarSystemData): string {
+  return nebula ? `${nebula.label} · ${STAR_TYPES[stars[0].type].label.toLowerCase()}` : subtitle;
+}
+
+const systemRng = (seed: number) => mulberry32(Math.imul(seed, 2654435761) + 1013904223);
+
+/** What the system made from a seed is called: the first thing drawn for it. */
+export const systemName = (seed: number) => generateName(systemRng(seed));
+
 /** Memoized: the HUD, the system view and the surface ask for the same seed. */
-export function getSystem(seed: number): StarSystemData {
+export function getSystem(seed: number, type: StarType = 'G'): StarSystemData {
   let system = cache.get(seed);
   if (!system) {
-    system = generateSystem(seed);
+    system = generateSystem(seed, type);
     cache.set(seed, system);
   }
   return system;
 }
 
-export function generateSystem(seed: number): StarSystemData {
-  const rng = mulberry32(Math.imul(seed, 2654435761) + 1013904223);
+export function generateSystem(seed: number, type: StarType = 'G'): StarSystemData {
+  const rng = systemRng(seed);
   const name = generateName(rng);
-  const primary = makeStar(rng, name, false);
+  const primary = makeStar(rng, name, type);
+  const { label, life, binary } = STAR_TYPES[type];
   const planetCount = pickWeighted(rng, [
     [3, 14],
     [4, 26],
@@ -552,27 +676,33 @@ export function generateSystem(seed: number): StarSystemData {
   const planets: PlanetData[] = [];
   let orbit = primary.radius * 2.4 + range(rng, 2.6, 3.6);
   for (let i = 0; i < planetCount; i++) {
-    const planet = generatePlanet(rng, name, i, planetCount, orbit);
+    const planet = generatePlanet(rng, name, i, planetCount, orbit, life);
     planets.push(planet);
     const room =
       planet.radius + (planet.moons.at(-1)?.orbit ?? 0) * 0.6 + (planet.rings?.outer ?? 0) * 0.4;
     orbit += range(rng, 2.6, 3.8) + room * 1.6 + orbit * 0.08;
   }
   const stars = [primary];
-  if (chance(rng, 0.16)) {
-    const companion = makeStar(rng, `${name} B`, true);
+  if (chance(rng, binary)) {
+    const companion = makeStar(rng, `${name} B`, pickWeighted(rng, COMPANIONS), true);
     companion.orbit = orbit + range(rng, 6, 14);
     companion.orbitSpeed = range(rng, 0.004, 0.008);
     companion.phase = range(rng, 0, Math.PI * 2);
     stars.push(companion);
   }
+  const nebula = nebulaFor(seed, type);
   const extent = Math.max(orbit, stars.at(-1)!.orbit) + 4;
   const system: StarSystemData = {
     seed,
     name,
-    subtitle: '',
+    subtitle: [
+      stars.length > 1 ? `${label}, binary` : label,
+      ...(nebula ? [nebula.label.toLowerCase()] : []),
+      `${planets.length} planets`,
+    ].join(' · '),
     stars,
     planets,
+    nebula,
     belt: null,
     comet: null,
     extent,

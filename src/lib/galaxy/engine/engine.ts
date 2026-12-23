@@ -1,6 +1,7 @@
 import type { Backend } from '../gpu/backend';
 import { BlockData } from '../gpu/blocks';
 import { WebGlBackend } from '../gpu/webgl';
+import { WebGpuBackend } from '../gpu/webgpu';
 import { GalaxyBlock, PlanetBlock, PostBlock, SystemBlock } from './blocks';
 import {
   OrbitRig,
@@ -51,12 +52,12 @@ import {
   planetFlightPose,
   type FlightMemo,
 } from './planetRig';
+import { TimeLapse } from './timelapse';
 import { Weather } from './weather';
-import { GALAXY_SITES, siteWorld, type GalaxySystemSite } from '../world/galaxyMap';
-import { getSystem, type StarSystemData } from '../world/system';
+import { GALAXY_SITES, siteWorld, systemAt, type GalaxySystemSite } from '../world/galaxyMap';
+import { chartLine, type StarSystemData } from '../world/system';
 import { packSystem } from '../world/pack';
-import { kelvinRgb, rgbToCss, srgbToLinear, type Rgb } from '../world/color';
-import { nebulaFor, type Nebula } from '../world/nebula';
+import { kelvinRgb, rgbToCss, srgbToLinear } from '../world/color';
 import { terrainHeight } from '../world/terrain';
 
 type Post = (message: FromEngine) => void;
@@ -82,7 +83,7 @@ function starLight(star: { color: [number, number, number]; luminosity: number }
 }
 /** Galaxy units out to where the disk's glow fades (its sites reach ~13). */
 const GALAXY_DISK_RADIUS = 13;
-const FLIGHT_SECONDS = 3.6;
+const FLIGHT_SECONDS = 3.2;
 /** From one star straight to another. */
 const JUMP_SECONDS = 5.4;
 /**
@@ -129,12 +130,6 @@ const ASCENT_RADII = 4.8;
 const WATER_KIND = { none: 0, water: 1, lava: 2, ice: 3, acid: 4 } as const;
 const STAR_KIND = { star: 0, blackhole: 1, pulsar: 2 } as const;
 const OVERVIEW_YAW = 0.65;
-/** The deep sky's own gas, for trips that start or end in the galaxy view. */
-const GALAXY_TINT: Rgb[] = [
-  srgbToLinear([0.56, 0.42, 1]),
-  srgbToLinear([1, 0.45, 0.62]),
-  srgbToLinear([1, 0.85, 0.6]),
-];
 /** Galaxy units per system unit (a site's marker matches its sun's size). */
 const systemScale = (system: StarSystemData) => 0.024 / system.stars[0].radius;
 
@@ -147,19 +142,22 @@ interface Flight {
   duration: number;
   label: string;
   done: () => void;
-  /** Hyperspace at mid-flight, 0 (none) to 1. */
-  warp?: number;
   /** Something to do once, part of the way (a share of the flight). */
   halfway?: { at: number; run: () => void };
   /** Overrides how present the star system is (0 galaxy … 1 inside it). */
   presence?: (t: number) => number;
-  /** Colours left behind and ahead; the nebula in view when omitted. */
-  tints?: [Rgb, Rgb];
 }
 
 /** Where a visitor still wants to go once the current flight is over. */
 type Destination = { kind: 'galaxy' } | { kind: 'system' | 'planet'; index: number };
 
+/**
+ * How bright the sky's parts stay inside a star system, where the eye adapts
+ * to the sun: the galaxy's band, the field of stars and the far clouds.
+ */
+const BAND_IN_SYSTEM = 0.2;
+const STARS_IN_SYSTEM = 0.6;
+const GAS_IN_SYSTEM = 0.04;
 /** The scene's own nebula strength inside a star system. */
 const NEBULA_STRENGTH = 0.07;
 
@@ -197,6 +195,7 @@ export class Engine {
   private floatTime = 0;
   private floatWeight = 0;
   private timeLapse = false;
+  private lapse = new TimeLapse();
   /** The planet surface pipelines could not be built on this GPU. */
   private surfaceFailed = false;
   /** Bumped by every planet chosen while its shaders compile: the last wins. */
@@ -205,7 +204,6 @@ export class Engine {
   private redraw = false;
   private disposed = false;
   /** Delayed compile of the planet pipelines; cancelled on dispose. */
-  private warmUp: ReturnType<typeof setTimeout> | undefined;
   private surfaceBudgetUntil = 0;
   /** Orbit-line opacity, eased toward its target instead of switching. */
   private orbitInk = 0;
@@ -229,10 +227,6 @@ export class Engine {
   private hurried = false;
   /** Set when a chosen place takes more than one flight to reach. */
   private bound: Destination | null = null;
-  private nebula: Nebula | null = null;
-  /** Hyperspace: strength, distance run, vanishing point (NDC), direction. */
-  private warp = { strength: 0, run: 0, x: 0, y: 0, sign: 1 };
-  private lastEye: Vec3 | null = null;
   /** Index of the planet the orbit camera follows, if it follows one. */
   private orbiting = -1;
   /** Framing factors the galaxy and system cameras were last fitted with. */
@@ -307,8 +301,7 @@ export class Engine {
     let canvasTaken = false;
     if (message.renderer !== 'webgl' && 'gpu' in navigator) {
       try {
-        const { WebGpuBackend } = await import('../gpu/webgpu');
-        backend = await WebGpuBackend.create(message.canvas, onLost).catch((error: unknown) => {
+        backend = await WebGpuBackend.create(message.canvas, onLost).catch((error) => {
           // create() may fail after binding the canvas (e.g. configure()).
           if (error instanceof Error && error.name === 'CanvasClaimedError') canvasTaken = true;
           throw error;
@@ -369,17 +362,26 @@ export class Engine {
     this.publishState();
     this.renderFrame();
     this.schedule();
-    // Planet shaders compile in the background, long before any landing.
-    if (this.renderer.surfaceSupported) {
-      this.warmUp = setTimeout(() => {
-        if (this.disposed) return;
-        this.renderer.ensurePlanet().catch((error: unknown) => {
-          if (this.disposed) return;
-          console.error('Planet renderer failed', error);
-          this.surfaceFailed = true;
-        });
-      }, 1500);
+    void this.warmUp();
+  }
+
+  /** With the galaxy on screen, compile the rest in the order it is needed. */
+  private async warmUp() {
+    try {
+      await this.renderer.ensureSystem();
+    } catch (error) {
+      if (this.disposed) return;
+      // No star system can be drawn: WebGPU leaves it to WebGL2.
+      const retry = this.backend.kind === 'webgpu' ? ('webgl' as const) : undefined;
+      this.post({ type: 'error', message: String(error), retry });
+      return;
     }
+    if (this.disposed || !this.renderer.surfaceSupported) return;
+    this.renderer.ensurePlanet().catch((error: unknown) => {
+      if (this.disposed) return;
+      console.error('Planet renderer failed', error);
+      this.surfaceFailed = true;
+    });
   }
 
   /** Pull the camera back on tall/narrow viewports so the whole disk fits. */
@@ -465,12 +467,12 @@ export class Engine {
         this.post({
           type: 'catalog',
           systems: GALAXY_SITES.map((site) => {
-            const system = getSystem(site.seed);
+            const system = systemAt(site);
             return {
               name: system.name,
-              subtitle: system.subtitle,
+              subtitle: chartLine(system),
               tint: rgbToCss(system.stars[0].color),
-              special: system.stars[0].kind !== 'star',
+              special: system.stars[0].kind !== 'star' || system.nebula !== null,
             };
           }),
         });
@@ -795,10 +797,9 @@ export class Engine {
 
   private loadSystem(site: GalaxySystemSite) {
     this.site = site;
-    this.system = getSystem(site.seed);
+    this.system = systemAt(site);
     this.state = new SystemState(this.system);
     this.k = systemScale(this.system);
-    this.nebula = nebulaFor(site.seed);
     this.systemTime = 0;
     this.state.update(this.systemTime);
     this.renderer.setPlanetData(packSystem(this.system));
@@ -826,8 +827,6 @@ export class Engine {
       path: (t) => flightPose(local, to, [0, 0, 0], [0, 0, 0], t),
       label: `Approaching ${this.system!.name}`,
       duration: FLIGHT_SECONDS,
-      warp: 0.8,
-      tints: [GALAXY_TINT[0], this.nebula!.gas[0]],
       done: () => {
         this.mode = 'system';
       },
@@ -848,9 +847,7 @@ export class Engine {
     if (this.flight || this.mode !== 'system' || !this.system || !site) return;
     if (site.index === this.site?.index) return;
     this.hover = null;
-    const next = getSystem(site.seed);
-    const ahead = nebulaFor(site.seed);
-    const behind = this.nebula!;
+    const next = systemAt(site);
     const kA = this.k;
     const kB = systemScale(next);
     const starA = this.starInGalaxy();
@@ -881,8 +878,6 @@ export class Engine {
       label: `Jumping to ${next.name}`,
       // A star behind the camera takes a moment longer to turn to.
       duration: JUMP_SECONDS + 0.5 * (1 + dot(start.forward, normalize(back))),
-      warp: 1,
-      tints: [behind.gas[0], ahead.gas[0]],
       // The galaxy lights up around the camera between the stars.
       presence: (t) => 1 - 0.9 * smoothstep(0.08, 0.42, t) * (1 - smoothstep(0.58, 0.92, t)),
       // Midway both suns are points of light: swap one system for the other.
@@ -915,8 +910,6 @@ export class Engine {
       path: (t) => flightPose(from, to, [0, 0, 0], [0, 0, 0], t),
       label: 'Returning to the galaxy',
       duration: FLIGHT_SECONDS,
-      warp: 0.7,
-      tints: [this.nebula!.gas[0], GALAXY_TINT[0]],
       done: () => {
         this.camera = { frame: 'G', pose: back };
         this.system = null;
@@ -1013,8 +1006,6 @@ export class Engine {
       path: (t) => land(t, state, detour(t), memo),
       label: `Descending to ${planet.data.name}`,
       duration,
-      // Crossing the system is a small jump of its own.
-      warp: 0.42 * smoothstep(12, 45, length(from.eye)),
       done: () => {
         this.mode = 'planet';
         rig.adopt(to);
@@ -1179,8 +1170,6 @@ export class Engine {
   private resetToGalaxy() {
     this.flight = null;
     this.bound = null;
-    this.warp.strength = 0;
-    this.nebula = null;
     this.mode = 'galaxy';
     this.system = null;
     this.state = null;
@@ -1215,7 +1204,11 @@ export class Engine {
 
   private updateFlight(dt: number) {
     const f = this.flight!;
-    this.pace += ((this.hurried ? HURRY : 1) - this.pace) * damp(5, dt);
+    // A first flight that outruns the shaders of its star system slows to a
+    // drift until they are ready.
+    const early = !this.renderer.systemReady && f.elapsed > f.duration * 0.3;
+    const pace = early ? 0 : this.hurried ? HURRY : 1;
+    this.pace += (pace - this.pace) * damp(5, dt);
     f.elapsed += dt * this.pace;
     const t = Math.min(1, f.elapsed / f.duration);
     if (f.halfway && t >= f.halfway.at) {
@@ -1231,41 +1224,6 @@ export class Engine {
       this.lastInteraction = performance.now();
       if (this.bound) this.carryOn();
     }
-  }
-
-  /**
-   * Hyperspace follows the flight: it swells as the camera gathers speed,
-   * streams from the point the camera moves toward (or away from) and is gone
-   * before it arrives.
-   */
-  private updateWarp(dt: number) {
-    const w = this.warp;
-    const f = this.flight;
-    const t = f ? Math.min(1, f.elapsed / f.duration) : 1;
-    // Tunnels are the last thing a visitor who asked for less motion wants.
-    const peak = f && !this.reducedMotion ? (f.warp ?? 0) : 0;
-    w.strength = peak * smoothstep(0.05, 0.42, t) * (1 - smoothstep(0.6, 0.93, t));
-    const eye = this.galaxyEye();
-    const moved = this.lastEye ? sub(eye, this.lastEye) : null;
-    this.lastEye = eye;
-    if (w.strength <= 0.001 || !moved || length(moved) < 1e-12) return;
-    const pose = this.systemPose() ?? this.camera.pose;
-    const b = poseBasis(pose);
-    let heading = normalize(moved);
-    const sign = dot(heading, b.forward) < 0 ? -1 : 1;
-    heading = scale(heading, sign);
-    const tanHalf = Math.tan((pose.fov * Math.PI) / 360);
-    const depth = Math.max(dot(heading, b.forward), 0.25) * tanHalf;
-    // Moving across the view says little about where the trip leads.
-    const ahead = smoothstep(0.15, 0.7, Math.abs(dot(normalize(moved), b.forward)));
-    const x = dot(heading, b.right) / (depth * (this.cssWidth / Math.max(1, this.cssHeight)));
-    const y = dot(heading, b.up) / depth;
-    const k = damp(3.5, dt);
-    w.sign += (sign - w.sign) * k;
-    // Kept near the middle: the tunnel frames the trip, it must not wander.
-    w.x += (0.34 * ahead * Math.tanh(x) - w.x) * k;
-    w.y += (0.34 * ahead * Math.tanh(y) - w.y) * k;
-    w.run += dt * w.sign * (0.25 + 1.15 * w.strength) * this.pace;
   }
 
   // ─── Picking ──────────────────────────────────────────────────────────
@@ -1385,7 +1343,7 @@ export class Engine {
         this.camera.pose,
       );
       if (s) {
-        const system = getSystem(site.seed);
+        const system = systemAt(site);
         hud = {
           visible: true,
           title: system.name,
@@ -1558,6 +1516,28 @@ export class Engine {
     this.galaxyRig.drift.roll = this.floatWeight * 0.02 * Math.sin(t * 0.057 + 1.1);
   }
 
+  /**
+   * Near the galaxy's core its glow is all around: the eye closes further
+   * there, or the sky would be one bright fog.
+   */
+  private bandInSystem() {
+    const [x, , z] = this.site?.position ?? [10, 0, 0];
+    return BAND_IN_SYSTEM * lerp(0.02, 1, smoothstep(0, 5.5, Math.hypot(x, z)));
+  }
+
+  /** Time-lapse is a surface feature: in orbit it would whirl the moons. */
+  private updateLapse(dt: number) {
+    const planet = this.planetState();
+    if (!planet || !this.rig || this.mode !== 'planet' || this.flight) {
+      this.lapse.reset();
+      return;
+    }
+    const suns = this.state!.stars.map((star) =>
+      normalize(toBody(planet.orientation, sub(star.position, planet.position))),
+    );
+    this.lapse.update(dt, this.timeLapse, this.systemTime, suns, this.rig.up);
+  }
+
   private tick(now: number) {
     this.raf = 0;
     if (!this.visible) {
@@ -1589,11 +1569,10 @@ export class Engine {
         this.skyAngle += dt * this.settings.rotation * SKY_TURN;
         this.floatTime += dt;
       }
-      // Time-lapse is a surface feature: in orbit it would whirl the moons.
-      const lapse = this.timeLapse && this.mode === 'planet' && !this.flight;
-      if (this.state) this.systemTime += dt * (lapse ? 40 : 1);
+      if (this.state) this.systemTime += dt * this.lapse.rate;
     }
     this.state?.update(this.systemTime);
+    this.updateLapse(dt);
     this.floatGalaxy(dt);
     if (this.flight) {
       // Flights follow wall time so a slow GPU cannot stretch them.
@@ -1610,7 +1589,6 @@ export class Engine {
       if (this.mode === 'system') pose.eye = stayOutside(pose.eye, this.bodies());
       this.camera = { frame: this.mode === 'galaxy' ? 'G' : 'S', pose };
     }
-    this.updateWarp(Math.min(elapsed, 0.1));
     const ink =
       this.mode === 'system' && !this.flight
         ? 1
@@ -1626,6 +1604,8 @@ export class Engine {
         this.planetState()!.data,
         this.rig.biomeIndex(),
         this.camera.pose.eye,
+        (length(this.camera.pose.eye) - 1 - this.rig.ground(normalize(this.camera.pose.eye))) *
+          this.rig.meters,
       );
     else this.weather.reset();
     this.publishState();
@@ -1665,7 +1645,7 @@ export class Engine {
   private seedMarkers() {
     const d = this.markerData;
     for (const site of GALAXY_SITES) {
-      const star = getSystem(site.seed).stars[0];
+      const star = systemAt(site).stars[0];
       const color = star.kind === 'star' ? kelvinRgb(star.temperature) : star.color;
       const o = site.index * 12;
       d.set(site.position, o);
@@ -1694,6 +1674,15 @@ export class Engine {
     const basis = poseBasis(pose);
     const d = this.systemData;
     const [w, h] = [this.renderer.width, this.renderer.height];
+    // From the ground a star's glare sets with it.
+    const { frame, pose: view } = this.camera;
+    const ground = frame === 'P' ? surfaceness(length(view.eye) - 1) : 0;
+    const up = ground > 0 ? normalize(fromBody(this.planetState()!.orientation, view.eye)) : null;
+    const glare = s.stars.map((star) => {
+      if (!up) return 1;
+      const height = dot(normalize(sub(star.position, eye)), up);
+      return lerp(1, 0.7 * smoothstep(-0.14, 0.03, height), ground);
+    });
     d.set('eye', 0, 0, 0, Math.tan((pose.fov * Math.PI) / 360))
       .vec('right', basis.right, 0)
       .vec('up', basis.up, 0)
@@ -1707,6 +1696,7 @@ export class Engine {
         this.orbitInk,
         this.hover?.kind === 'planet' ? this.hover.index : -1,
       )
+      .set('glare', glare[0], glare[1] ?? 0, lerp(1, 0.3, ground), 0)
       .vec('origin', sub([0, 0, 0], eye), 0);
     s.stars.forEach((star, i) => {
       const rel = sub(star.position, eye);
@@ -1736,8 +1726,7 @@ export class Engine {
       d.set('belt', belt.inner, belt.outer, belt.cells, (s.beltTurn / (Math.PI * 2)) % 1);
       // From the ground the belt is a band of light: rocks close by, seen
       // edge on, would smear into blots across the sky.
-      const { frame, pose } = this.camera;
-      const aloft = frame === 'P' ? smoothstep(0.1, 1, length(pose.eye) - 1) : 1;
+      const aloft = frame === 'P' ? smoothstep(0.1, 1, length(view.eye) - 1) : 1;
       d.vec('beltColor', srgbToLinear(belt.color), Math.max(aloft, 1e-3));
     }
     d.set('comet', 0);
@@ -1767,8 +1756,16 @@ export class Engine {
     const up = normalize(pose.eye);
     // Above the air, the sky is space again: stars and the galaxy come back.
     const airTop = data.atmosphere.height;
-    const daylight =
-      smoothstep(-0.12, 0.2, dot(up, sun0)) * (1 - smoothstep(airTop, airTop * 4, altitude));
+    const inAir = 1 - smoothstep(airTop, airTop * 4, altitude);
+    // With two suns it is day while either is up, if a dimmer one.
+    const second = s.stars.length > 1 ? dot(up, toSun(1)) - 0.03 : -1;
+    const sunHeight = Math.max(dot(up, sun0), second);
+    // Polar lights hang over the poles; elsewhere the night belongs to the stars.
+    const polar = smoothstep(0.55, 0.82, Math.abs(up[1]));
+    // The eye adapts over the whole of dusk…
+    const daylight = smoothstep(-0.27, 0.14, sunHeight) * inAir;
+    // …but stars, gas and polar lights wait until the afterglow has faded.
+    const skylight = smoothstep(-0.3, -0.1, sunHeight) * inAir;
     // Brightest moon in the sky lights the night.
     let moonDir: Vec3 = [0, 1, 0];
     let moonPhase = 0;
@@ -1801,13 +1798,13 @@ export class Engine {
       .set('clip', 1 / near, 1 / Math.log2(1 + far / near), 0.06, WATER_KIND[data.water])
       .vec('moon', moonDir, moonPhase)
       .set('cloud', planet.cloudPhase, 2600 / meters, data.giant ? 0 : data.clouds, 900 / meters)
-      .set('state', altitude, daylight, 0, 0)
-      .set('aurora', 0.12, 1, 0.45, this.quality.name === 'low' ? 0 : data.aurora);
+      .set('state', altitude, skylight, 0, 0)
+      .set('aurora', 0.12, 1, 0.45, this.quality.name === 'low' ? 0 : data.aurora * polar);
     this.weather.write(d, daylight);
     if (s.stars.length > 1) d.vec('sun1', toSun(1), 1).vec('sun1Color', light(1), 1);
     else d.set('sun1', 0, 1, 0, 0).set('sun1Color', 0, 0, 0, 0);
     this.publishInstrument(now, sun0);
-    return { d, daylight, basis };
+    return { d, daylight, skylight };
   }
 
   private renderFrame(now = performance.now()) {
@@ -1835,14 +1832,18 @@ export class Engine {
 
     let planetFrame = null;
     let daylight = 0;
+    /** How much of the starry sky the lit air hides. */
+    let veil = 0;
     let sunUp = 0;
     let exclude = -1;
     let surfaceWeight = 0;
     if (inPlanet) {
       surfaceWeight = surfaceness(length(this.camera.pose.eye) - 1);
-      const { d, daylight: day } = this.writePlanet(this.camera.pose, now);
+      const { d, daylight: day, skylight } = this.writePlanet(this.camera.pose, now);
+      const air = Math.min(1, this.planetState()!.data.atmosphere.density);
       sunUp = day;
-      daylight = day * Math.min(1, this.planetState()!.data.atmosphere.density);
+      daylight = day * air;
+      veil = skylight * air;
       const layer = this.renderer.planet!;
       const pose = this.camera.pose;
       // Close in, the streamed surface; high up, the orbital sphere, which is
@@ -1894,12 +1895,25 @@ export class Engine {
         this.renderer.atlasSize[0],
         this.renderer.atlasSize[1],
         1 - presence,
-        presence * (1 - daylight),
+        presence * (1 - veil),
       )
       .set('focus', focus[0], focus[1], focus[2], this.site ? presence : 0)
-      .set('adapt', (1 - presence * 0.94) * (1 - daylight), 1, this.skyAngle, this.skyTime)
-      .set('screen', w / Math.max(1, this.cssWidth), this.overviewYaw - OVERVIEW_YAW, 0, 0);
-    this.writeNebula(viewPose, presence * (1 - daylight), surfaceWeight);
+      .set(
+        'adapt',
+        // The band stands out against a planet's dark night.
+        lerp(1, this.bandInSystem() * lerp(1, 2.4, surfaceWeight), presence) * (1 - veil),
+        1,
+        this.skyAngle,
+        this.skyTime,
+      )
+      .set(
+        'screen',
+        w / Math.max(1, this.cssWidth),
+        this.overviewYaw - OVERVIEW_YAW,
+        lerp(1, STARS_IN_SYSTEM, presence) * (1 - veil),
+        lerp(1, GAS_IN_SYSTEM, presence) * (1 - veil),
+      );
+    this.writeNebula(viewPose, presence * (1 - veil), surfaceWeight);
     // Exposure follows the sun itself (airless worlds have a black sky but a
     // harshly lit ground) and opens up at night like dark-adapted eyes.
     // Surface exposure fades back to the space value with altitude, so the
@@ -1910,16 +1924,15 @@ export class Engine {
     const exposure = this.settings.exposure * lerp(orbitExposure, surfaceExposure, surfaceWeight);
     this.postData
       .set('viewport', w, h, this.time, 0)
-      .set('look', exposure, this.settings.bloom, 0, 0)
+      .set('look', exposure, this.settings.bloom, inPlanet ? 1 : 0, 0)
       .vec('paper', PAGE, 0.36);
-    this.writeTravel(inPlanet ? this.camera.pose : null);
     this.renderer.render({
       galaxy: this.galaxyData,
-      background: daylight < 0.98,
+      background: veil < 0.98,
       // Inside a star system the galaxy is a faint, soft band.
       volumeScale: this.quality.volumeScale * (presence > 0.98 && !this.flight ? 0.5 : 1),
       galaxyStars: presence < 0.999,
-      skyStars: presence > 0.001 && daylight < 0.98,
+      skyStars: presence > 0.001 && veil < 0.98,
       markers: presence < 0.999,
       system: this.state && systemPose ? this.writeSystem(systemPose, exclude) : null,
       post: this.postData,
@@ -1934,16 +1947,15 @@ export class Engine {
   /** Colours of the nebula in view and the pull of a black hole on the sky. */
   private writeNebula(pose: Pose, strength: number, surface: number) {
     const d = this.galaxyData;
-    const n = this.nebula;
-    d.set('lens', 0);
-    if (!n || strength <= 0.001) {
-      d.set('nebulaA', 0);
-      return;
-    }
+    const n = this.system?.nebula;
+    d.set('lens', 0).set('nebulaA', 0);
+    if (strength <= 0.001) return;
     // On the ground the exposure opens up at night: keep the gas in the sky.
-    const glow = NEBULA_STRENGTH * strength * lerp(1, 0.7, surface) * (this.settings.nebula / 0.35);
-    d.vec('nebulaA', n.gas[0], glow).vec('nebulaB', n.gas[1], n.turn);
-    d.vec('nebulaC', n.gas[2], n.cover);
+    if (n) {
+      const scale = lerp(1, 0.7, surface) * (this.settings.nebula / 0.35);
+      d.vec('nebulaA', n.gas[0], NEBULA_STRENGTH * n.strength * strength * scale);
+      d.vec('nebulaB', n.gas[1], n.turn).vec('nebulaC', n.gas[2], n.cover);
+    }
     const star = this.state?.stars[0];
     if (star && this.system?.stars[0].kind === 'blackhole') {
       const rel = sub(star.position, pose.eye);
@@ -1954,31 +1966,8 @@ export class Engine {
     }
   }
 
-  /** Hyperspace, and the glow of the air on the way down to a planet. */
-  private writeTravel(surface: Pose | null) {
-    const d = this.postData;
-    const w = this.warp;
-    const f = this.flight;
-    const t = f ? Math.min(1, f.elapsed / f.duration) : 0;
-    const here = this.nebula?.gas ?? GALAXY_TINT;
-    const [from, to] = f?.tints ?? [here[0], here[1]];
-    d.set('warp', w.strength, w.run, w.x, w.y).vec('warpFrom', from, t).vec('warpTo', to, 0);
-    d.set('entry', 0);
-    const planet = this.planetState();
-    if (!surface || !planet || !f || this.mode === 'planet' || this.reducedMotion) return;
-    const air = planet.data.atmosphere;
-    if (air.density < 0.05 || t < 0.3) return;
-    // Hottest where the flight is still fast and the air already thick.
-    const altitude = (length(surface.eye) - 1) / air.height;
-    const heat = smoothstep(4.5, 1.6, altitude) * smoothstep(0.12, 0.7, altitude);
-    const falling = dot(normalize(surface.eye), surface.forward) < 0 ? 1 : 0;
-    const strength = heat * falling * Math.min(1, 0.4 + air.density * 0.5) * 0.9;
-    d.vec('entry', srgbToLinear([1, 0.48, 0.2]), strength);
-  }
-
   dispose() {
     this.disposed = true;
-    clearTimeout(this.warmUp);
     this.visible = false;
     this.running = false;
     this.renderer?.destroy();

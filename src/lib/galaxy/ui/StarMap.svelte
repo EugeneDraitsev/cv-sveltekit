@@ -18,7 +18,7 @@
     planet: number | null;
     /** On touch, opening the map must not call up the keyboard. */
     touch: boolean;
-    onGo: (target: 'system' | 'planet', index: number) => void;
+    onGo: (target: 'galaxy' | 'system' | 'planet', index: number) => void;
     onClose: () => void;
   } = $props();
 
@@ -45,7 +45,7 @@
 
   function surprise() {
     if (!systems) return;
-    // Now and then a black hole or a pulsar, otherwise anywhere at all.
+    // Now and then one of the rare sights, otherwise anywhere at all.
     const pool = Math.random() < 0.3 && wonders.length ? wonders : found;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) onGo('system', pick.index);
@@ -88,7 +88,10 @@
   </div>
   <div class="scroll">
     {#if system && !needle}
-      <h3>{system.name}</h3>
+      <h3>
+        {system.name}
+        <button type="button" onclick={() => onGo('galaxy', 0)}>Whole galaxy</button>
+      </h3>
       <ul aria-label="Planets of {system.name}">
         {#each system.planets as p, i (p.name)}
           <li>
@@ -111,8 +114,8 @@
       <p>No system by that name.</p>
     {:else}
       {#if wonders.length}
-        <h3>Black holes and pulsars</h3>
-        <ul aria-label="Black holes and pulsars">
+        <h3>Rare sights</h3>
+        <ul aria-label="Rare sights">
           {#each wonders as s (s.index)}{@render star(s)}{/each}
         </ul>
       {/if}
@@ -136,7 +139,7 @@
     display: flex;
     flex-direction: column;
     width: min(42rem, calc(100% - 2rem));
-    max-height: calc(100% - var(--overlay-top) - var(--dock-bottom) - 3.4rem);
+    max-height: calc(100% - var(--overlay-top) - var(--dock-bottom) - 2.7rem);
     border: 1px solid var(--glass-edge);
     border-radius: 1rem;
     background: var(--glass-solid);
@@ -223,9 +226,22 @@
     font-weight: 500;
     color: rgb(233 236 246 / 0.55);
   }
+  h3 button {
+    margin-left: 0.6rem;
+    padding: 0.2rem 0.4rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: none;
+    color: var(--glass-accent);
+    font: inherit;
+    cursor: pointer;
+  }
+  h3 button:hover {
+    background: rgb(255 255 255 / 0.09);
+  }
   ul {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(12.75rem, 1fr));
     gap: 0.15rem;
     margin: 0;
     padding: 0;

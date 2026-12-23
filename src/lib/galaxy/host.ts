@@ -1,6 +1,7 @@
 import { importAgain } from '#lib/importAgain.ts';
 import type { FromEngine, ToEngine } from './engine/protocol';
 import type { DeviceHints } from './engine/quality';
+import { canUseWorker, takeWorker } from './spare';
 
 export interface GalaxyHost {
   send(message: ToEngine): void;
@@ -48,10 +49,8 @@ export async function startGalaxy(options: HostOptions): Promise<GalaxyHost> {
         ? ('webgl' as const)
         : ('auto' as const),
   };
-  const canTransfer =
-    'transferControlToOffscreen' in options.canvas && typeof Worker !== 'undefined';
-  if (canTransfer && params.get('thread') !== 'main') {
-    const worker = new Worker(new URL('./engine/worker.ts', import.meta.url), { type: 'module' });
+  if (canUseWorker()) {
+    const worker = takeWorker();
     const offscreen = options.canvas.transferControlToOffscreen();
     // Until the engine reports in, a worker error means it never started (a
     // failed or stale chunk fetch): the canvas went with it, so ask the hero

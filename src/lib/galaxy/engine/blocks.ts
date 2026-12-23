@@ -29,7 +29,7 @@ export const GalaxyBlock = uniformBlock('GalaxyParams', {
    * x: render pixels per CSS pixel (1 at DPR 1, about 1.5 on a phone). Star
    * footprints and energies are set in CSS pixels, so a star looks the same
    * on every screen density, how far the system overview has turned from its
-   * usual side; zw unused.
+   * usual side, brightness of the deep sky's stars and of its gas.
    */
   screen: 'vec4',
   /**
@@ -56,6 +56,11 @@ export const SystemBlock = uniformBlock('SystemParams', {
   counts: 'vec4',
   /** planet drawn as a mesh instead (-1: none), unused, orbit-line alpha, selected planet. */
   options: 'vec4',
+  /**
+   * Glare of each star (x, y): 1 in space; from the ground it fades once the
+   * star has set. z: brightness of the disks, turned down under an open sky.
+   */
+  glare: 'vec4',
   /** System origin relative to the eye. */
   origin: 'vec4',
   stars: ['vec4', 2],
@@ -159,15 +164,8 @@ export const FloraDrawBlock = uniformBlock('FloraDraw', {
 export const PostBlock = uniformBlock('PostParams', {
   /** HDR target width, height, time, unused. */
   viewport: 'vec4',
-  /** exposure, bloom strength, unused, unused. */
+  /** exposure, bloom strength, edge smoothing (0..1), unused. */
   look: 'vec4',
   /** page colour space's black is lifted to (sRGB), vignette strength. */
   paper: 'vec4',
-  /** Hyperspace: strength (0: off), how far the tunnel has run, vanishing point in NDC. */
-  warp: 'vec4',
-  /** Colours of the place left behind and of the one ahead; warpFrom.w: share of the way. */
-  warpFrom: 'vec4',
-  warpTo: 'vec4',
-  /** Glow of the air around a camera plunging into an atmosphere, w: strength. */
-  entry: 'vec4',
 });

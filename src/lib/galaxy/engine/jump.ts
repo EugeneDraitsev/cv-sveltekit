@@ -14,7 +14,6 @@ import {
   quatView,
   scale,
   slerp,
-  smoothstep,
   sub,
   type Quat,
   type Vec3,
@@ -81,9 +80,7 @@ export function jumpPath(from: Pose, to: Pose, fromStar: Vec3, toStar: Vec3) {
       let view = early(t, eye);
       if (settle > 0) view = quatSlerp(view, target, settle, false);
       const { forward, up } = quatView(view);
-      // The lens widens in mid-flight: the sky rushes past at the edges.
-      const rush = smoothstep(0.1, 0.45, t) * (1 - smoothstep(0.55, 0.9, t));
-      return { eye, forward, up, fov: lerp(from.fov, to.fov, ease(t)) + 26 * rush };
+      return { eye, forward, up, fov: lerp(from.fov, to.fov, ease(t)) };
     },
   };
 }

@@ -43,6 +43,17 @@ fn shade(p: vec3f, k: i32) -> vec4f {
     expect(glsl).toContain('dFdx(d)');
     expect(glsl).toContain('atan(pts[1].x, float(bits))');
   });
+
+  it('nests select, whatever the conditions compare', () => {
+    const glsl = wgslToGlsl(
+      `fn pick(a: f32, b: f32, x: f32) -> f32 {
+  return select(select(a, b, x > 0.5), select(b, 1.0, x < 0.1), x < 1.0);
+}`,
+    );
+    expect(glsl).toContain(
+      'return ((x < 1.0) ? (((x < 0.1) ? (1.0) : (b))) : (((x > 0.5) ? (b) : (a))));',
+    );
+  });
 });
 
 describe('every pipeline', () => {
@@ -64,6 +75,7 @@ describe('every pipeline', () => {
         expect(stage.startsWith('#version 300 es')).toBe(true);
         // No WGSL syntax may survive the translation.
         expect(stage).not.toMatch(/\b(?:let|var|fn)\s|\bvec[234][fiu]\b|\b[fiu]32\b|->|@\w+/);
+        expect(stage).not.toContain('undefined');
       }
     },
   );

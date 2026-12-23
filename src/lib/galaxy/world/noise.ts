@@ -95,12 +95,6 @@ export function rand(ix: number, iy: number, iz: number): number {
   return (hx[0] & 65535) / 65535;
 }
 
-/** Nearest feature distance and the hash of its cell; see cellular() in WGSL. */
-export function cellular(x: number, y: number, z: number): [number, number] {
-  const [dist, , id] = cellularEdge(x, y, z);
-  return [dist, id];
-}
-
 /** Nearest feature: distance, distance to the cell's border, hash of the cell. */
 export function cellularEdge(x: number, y: number, z: number): [number, number, number] {
   const cx = Math.floor(x);

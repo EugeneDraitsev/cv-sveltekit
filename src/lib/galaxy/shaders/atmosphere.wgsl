@@ -58,7 +58,10 @@ fn lightDepth(p: vec3f, dir: vec3f, air: Air) -> vec2f {
   let hr: f32 = air.height * 0.2;
   let hm: f32 = air.height * 0.07;
   let alt: f32 = max(r - 1.0, 0.0);
-  let dr: f32 = chapman(1.0 / hr, alt / hr, cosZ) * hr;
+  // Low light loses more of its colour than this short exponential column
+  // says (ozone, the denser lowest layers): sunsets need it.
+  let low: f32 = 1.0 + 1.1 * exp(-max(cosZ, 0.0) * 7.0);
+  let dr: f32 = chapman(1.0 / hr, alt / hr, cosZ) * hr * low;
   let dm: f32 = chapman(1.0 / hm, alt / hm, cosZ) * hm;
   return vec2f(min(dr, 1e4), min(dm, 1e4));
 }
@@ -150,10 +153,52 @@ fn scatterAlong(ro: vec3f, rd: vec3f, tMax: f32, air: Air, sun0: vec3f, sunColor
   return result;
 }
 
+// The colour sunlight has left after a long way through this air: orange where
+// the sky is blue, blue where dust makes the sky red. `depth` grows with the
+// length of the way.
+fn sunsetTint(air: Air, depth: f32) -> vec3f {
+  let beta: vec3f = air.rayleigh / max(max(air.rayleigh.r, air.rayleigh.g), max(air.rayleigh.b, 0.0001));
+  let left: vec3f = exp(-beta * depth);
+  return left / max(max(left.r, left.g), max(left.b, 0.0001));
+}
+
+// How much of a sunset is going on for a sun at this height (sine of its
+// elevation): from a little above the horizon until night has fallen.
+fn twilight(height: f32) -> f32 {
+  return smoothstep(-0.34, -0.05, height) * (1.0 - smoothstep(0.02, 0.3, height));
+}
+
+// The afterglow, which light scattered only once does not give: a band of fire
+// where the sun went down, rose above it, deep blue overhead, and the pink
+// belt over the planet's own shadow on the far side.
+fn afterglow(rd: vec3f, up: vec3f, sun: vec3f, sunColor: vec3f, air: Air) -> vec3f {
+  let height: f32 = dot(up, sun);
+  let amount: f32 = twilight(height) * min(air.density, 1.2);
+  if (amount <= 0.0) {
+    return vec3f(0.0);
+  }
+  let rise: f32 = dot(rd, up);
+  let e: f32 = max(rise, 0.0);
+  let ray: vec3f = rd - up * rise;
+  let west: vec3f = sun - up * height;
+  let toward: f32 = 0.5 + 0.5 * dot(ray, west) / max(length(ray) * length(west), 0.0001);
+  let beta: vec3f = air.rayleigh / max(max(air.rayleigh.r, air.rayleigh.g), max(air.rayleigh.b, 0.0001));
+  let sunk: f32 = clamp(-height * 4.0, 0.0, 1.0);
+  let fire: vec3f = sunsetTint(air, 3.0 + sunk * 2.2);
+  let rose: vec3f = vec3f(fire.r, fire.g * 0.42, max(fire.b, beta.b * 0.5));
+  let side: f32 = toward * toward;
+  let band: f32 = exp(-e * (6.5 + sunk * 6.0)) * mix(0.05, 1.0, side * side);
+  let veil: f32 = exp(-(e - 0.2) * (e - 0.2) * 32.0) * mix(0.12, 0.42, side) * (1.0 - sunk * 0.4);
+  let belt: f32 = exp(-(e - 0.15) * (e - 0.15) * 120.0) * (1.0 - side) * 0.16 * (1.0 - sunk);
+  let zenith: f32 = (0.035 + 0.06 * exp(-e * 1.5)) * (1.0 - sunk * 0.65);
+  return (fire * band * 0.62 + rose * (veil * 0.34 + belt) + beta * beta * zenith) * sunColor * amount * 0.24;
+}
+
 // Cheap sky irradiance for lighting the ground: zenith colour scaled by sun height.
 fn skyAmbient(up: vec3f, sun: vec3f, sunColor: vec3f, air: Air) -> vec3f {
   let h: f32 = dot(up, sun);
-  let day: f32 = smoothstep(-0.18, 0.25, h);
-  let tint: vec3f = normalize(air.rayleigh + vec3f(0.05)) * 0.8 + air.hazeColor * air.haze * 0.25;
+  let day: f32 = smoothstep(-0.3, 0.3, h);
+  let clear: vec3f = normalize(air.rayleigh + vec3f(0.05)) * 0.8 + air.hazeColor * air.haze * 0.25;
+  let tint: vec3f = mix(clear, sunsetTint(air, 2.0) * 0.62, twilight(h) * 0.55);
   return tint * sunColor * day * 0.35 * min(air.density, 1.5);
 }

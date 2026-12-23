@@ -55,9 +55,12 @@ export class Renderer {
   private march: Texture | null = null;
   private planetTex: Texture;
   private pipelines!: Record<
-    'march' | 'background' | 'stars' | 'systems' | 'sky' | 'system' | 'bloom' | 'composite',
+    'march' | 'background' | 'stars' | 'systems' | 'bloom' | 'composite',
     Pipeline
   >;
+  /** What only a view from inside a star system draws; see ensureSystem(). */
+  private inner: { system: Pipeline; sky: Pipeline } | null = null;
+  private innerLoad: Promise<void> | null = null;
   private galaxyUniform: UniformBuffer;
   private systemUniform: UniformBuffer;
   private postUniform: UniformBuffer;
@@ -89,8 +92,9 @@ export class Renderer {
   }
 
   /**
-   * Compile the space pipelines, bake the galaxy and the gas of the deep sky. Progress is reported as
-   * the share of shader source compiled so far, a fair proxy for driver time.
+   * Compile what the view of the galaxy draws, then bake the galaxy and the gas
+   * of the deep sky. Everything else compiles behind the first frame. Progress
+   * is the share of shader source compiled so far, a fair proxy for driver time.
    */
   async init(onProgress?: (fraction: number) => void) {
     const b = this.backend;
@@ -101,24 +105,21 @@ export class Renderer {
       backgroundProgram(),
       galaxyStarsProgram(),
       systemStarsProgram(),
-      skyStarsProgram(),
-      systemProgram(),
       bloomProgram(),
       compositeProgram(),
     ];
     const total = programs.reduce((sum, desc) => sum + desc.code.length, 0);
     let done = 0;
-    const [bake, bakeSky, march, background, stars, systems, sky, system, bloom, composite] =
-      await Promise.all(
-        programs.map((desc) =>
-          b.createPipeline(desc).then((pipeline) => {
-            done += desc.code.length;
-            onProgress?.(done / total);
-            return pipeline;
-          }),
-        ),
-      );
-    this.pipelines = { march, background, stars, systems, sky, system, bloom, composite };
+    const [bake, bakeSky, march, background, stars, systems, bloom, composite] = await Promise.all(
+      programs.map((desc) =>
+        b.createPipeline(desc).then((pipeline) => {
+          done += desc.code.length;
+          onProgress?.(done / total);
+          return pipeline;
+        }),
+      ),
+    );
+    this.pipelines = { march, background, stars, systems, bloom, composite };
     this.volume = b.createTexture({
       width: this.atlasSize[0],
       height: this.atlasSize[1],
@@ -147,6 +148,22 @@ export class Renderer {
     };
     bakeInto(this.volume, bake, 'bake volume');
     bakeInto(this.skyField, bakeSky, 'bake sky');
+  }
+
+  /** Compile the view from inside a star system, in the background. */
+  ensureSystem() {
+    this.innerLoad ??= Promise.all([
+      this.backend.createPipeline(systemProgram()),
+      this.backend.createPipeline(skyStarsProgram()),
+    ]).then(([system, sky]) => {
+      this.inner = { system, sky };
+    });
+    return this.innerLoad;
+  }
+
+  /** Star systems can be drawn. */
+  get systemReady() {
+    return this.inner !== null;
   }
 
   /**
@@ -274,9 +291,9 @@ export class Renderer {
         count: 3,
       });
     }
-    if (frame.skyStars) {
+    if (frame.skyStars && this.inner) {
       scene.draw({
-        pipeline: p.sky,
+        pipeline: this.inner.sky,
         uniforms: [this.galaxyUniform],
         count: 3,
         instances: this.quality.skyStars,
@@ -301,9 +318,9 @@ export class Renderer {
         instances: this.markerCount,
       });
     }
-    if (frame.system) {
+    if (frame.system && this.inner) {
       scene.draw({
-        pipeline: p.system,
+        pipeline: this.inner.system,
         uniforms: [this.systemUniform],
         textures: [this.planetTex],
         count: 3,

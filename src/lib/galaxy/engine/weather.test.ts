@@ -7,10 +7,11 @@ import type { Vec3 } from './math';
 const PLANETS = Array.from({ length: SYSTEM_COUNT }, (_, seed) => generateSystem(seed)).flatMap(
   (system) => system.planets.filter((p) => !p.giant),
 );
-const near = (meters: number): Vec3 => [0, 1 + 20 / meters, 0];
+const above = (height: number, meters: number): Vec3 => [0, 1 + height / meters, 0];
 
 function settle(weather: Weather, planet: (typeof PLANETS)[number], biome: number, seconds = 8) {
-  for (let i = 0; i < seconds * 30; i++) weather.update(1 / 30, planet, biome, near(planet.meters));
+  for (let i = 0; i < seconds * 30; i++)
+    weather.update(1 / 30, planet, biome, above(20, planet.meters), 20);
 }
 
 describe('weather', () => {
@@ -29,7 +30,7 @@ describe('weather', () => {
     expect(weather.kind).toBe(kind);
     expect(weather.amount).toBeCloseTo(planet.biomes[first].spec.drift![1], 1);
     // Crossing over, the old kind thins out before the new one starts.
-    weather.update(1 / 30, planet, second, near(planet.meters));
+    weather.update(1 / 30, planet, second, above(20, planet.meters), 20);
     expect(weather.kind).toBe(kind);
     settle(weather, planet, second);
     expect(weather.kind).toBe(planet.biomes[second].spec.drift![0]);
@@ -43,9 +44,12 @@ describe('weather', () => {
       expect(weather.amount).toBe(0);
     }
     const windy = PLANETS.find((p) => p.atmosphere.density > 0.3 && p.biomes[0]?.spec.drift)!;
-    const high: Vec3 = [0, 1 + 5000 / windy.meters, 0];
-    for (let i = 0; i < 60; i++) weather.update(1 / 30, windy, 0, high);
+    const high = above(5000, windy.meters);
+    for (let i = 0; i < 60; i++) weather.update(1 / 30, windy, 0, high, 5000);
     expect(weather.amount).toBe(0);
+    // Height counts from the ground, not from the sea: it snows on plateaus.
+    for (let i = 0; i < 240; i++) weather.update(1 / 30, windy, 0, high, 2);
+    expect(weather.amount).toBeGreaterThan(0.2);
   });
 
   it('starts from clear air after leaving', () => {
