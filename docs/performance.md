@@ -1,4 +1,35 @@
-# Performance — TypeGPU renderer, October 7, 2026
+# Performance — cheaper frames, December 23, 2026
+
+The nebulae, biomes and weather of this release had to pay for themselves.
+
+| Frame (relative cost, WebGL2 in software, 945×572, high) | Before  | After  |
+| -------------------------------------------------------- | ------- | ------ |
+| Galaxy                                                   | 1745 ms | 820 ms |
+| Star system                                              | 1060 ms | 227 ms |
+
+These are medians of five frames on SwiftShader, which runs the same shaders on the CPU: good for
+comparing fill cost, not a frame rate. Planet frames measure the same as before there (about
+1.6–2 s), because software rendering is bound by filling pixels; what changed is the geometry.
+
+- **The volume march runs at half resolution** in its own pass and is composited under the stars.
+  The gas of the deep sky is baked into a map once, at start-up, and only tinted afterwards.
+- **Terrain patches are culled by their own bounds.** Each patch used to be padded by the tallest
+  relief on the planet, so near the ground hardly anything was culled. Its height range is now
+  measured with it (sampled on the CPU twin; checked on 2,160 random patches without a miss): of
+  about 590 patches round the camera some 290 are drawn, and about 190 in the near shadow cascade.
+- **The far shadow cascade lives for three frames**, or until the sun or the camera has moved.
+- **Plants are placed only when their grid moves** to another cell, not every frame.
+- **No backdrop blur over the scene.** The browser had to redo it for every frame behind it.
+- **Shaders ship without comments and indentation**, which takes 12 KB (gzip) off the worker. With
+  about half as many biomes again it is 142 KB plus the 24 KB WebGPU chunk (131 KB + 24 KB before).
+
+Lighthouse 12.8.2 over plain HTTP/1.1 `vite preview`: 100 / 100 / 100 / 100 on both presets
+(mobile FCP 1.4 s, LCP 1.5 s, TBT 10 ms, CLS 0; desktop 0.4 s, 0.5 s, 0 ms, 0). None of this was
+measured on a real GPU or phone; do that before raising any budget.
+
+---
+
+# TypeGPU renderer — October 7, 2026
 
 The hero no longer waits for a click. The Three.js / Threlte scenes were replaced by a
 TypeGPU engine that runs in a worker, so the galaxy can start on its own after `load`
@@ -60,10 +91,10 @@ numbers are a little worse, as before; compare like with like.
 
 ## Validation
 
-- `bun run test:unit` (42 tests): system generation limits and determinism, noise and terrain
-  continuity, landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
+- `bun run test:unit` (93 tests): camera rigs, flights and jumps, weather, plant meshes, system
+  generation limits and determinism, noise and terrain continuity, landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
   GLSL build of every pipeline.
-- `bun run test:e2e` (7 tests): routes, titles and landmarks, and the galaxy mounting on its
+- `bun run test:e2e` (9 tests): routes, titles and landmarks, and the galaxy mounting on its
   own after load without page errors.
 - GPU/CPU terrain parity was checked by reading the patch atlas back and comparing it with
   the CPU twin: near the camera they agree within a few metres.

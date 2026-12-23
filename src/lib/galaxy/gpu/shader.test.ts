@@ -69,9 +69,9 @@ describe('every pipeline', () => {
   );
 });
 
-describe('squeezed shaders (what a build ships)', () => {
-  const bare = (code: string) => code.replace(/\/\/.*$/gm, '').replace(/\s+/g, '');
+const bare = (code: string) => code.replace(/\/\/.*$/gm, '').replace(/\s+/g, '');
 
+describe('squeezed shaders (what a build ships)', () => {
   it('say the same as the sources', () => {
     for (const desc of PROGRAMS) {
       const squeezed = { ...desc, code: squeezeShader(desc.code) };

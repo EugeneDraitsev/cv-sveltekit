@@ -9,16 +9,20 @@ the header is a 3D galaxy you can fly into.
 
 Click a marked star and the camera flies into its star system. Click a planet there and you
 land on it, then fly or walk over terrain streamed in around you. One continuous camera path
-links all three levels — no loading screens, no cuts. Every system, planet, biome and moon
-comes from a fixed seed, so everyone gets the same galaxy; there is just a lot of it:
-160 systems, 14 planet archetypes and about 40 biomes, from pine taiga and blossom valleys to
-painted mesas, red rock canyons, lava fields, ice spire forests and airless crater highlands.
+links all three levels — no loading screens, no cuts — and the star map takes you from any
+planet to any other system in one go. Every system, planet, biome and moon comes from a fixed
+seed, so everyone gets the same galaxy; there is just a lot of it: 160 systems, each in its own
+nebula, some of them round a black hole or a pulsar, 19 planet archetypes and 57 biomes, from
+pine taiga, bamboo groves and karst pillars to floating isles, prismatic springs, bismuth steps
+and airless crater highlands. Watch for comets, auroras, meteors and, when it rains, rainbows.
 
-![A star system with orbits and planets](docs/system.webp)
+![A star system in its nebula, with an asteroid belt and planets](docs/system.webp)
 
-![Landing in a snowy pine taiga](docs/planet.webp)
+![A jump between two systems, in the colours of both, and a black hole](docs/travel.webp)
 
-![Painted mesas, lava fields, red rock canyons and an airless crater highland](docs/worlds.webp)
+![Floating isles on a luminous world](docs/planet.webp)
+
+![Nine biomes: crimson woods, karst pillars, lavender hills, bismuth steps, prismatic springs, a jellyfish forest, a rainbow over a rainforest, dragon trees and ember plates](docs/worlds.webp)
 
 ## Controls
 
@@ -27,7 +31,9 @@ painted mesas, red rock canyons, lava fields, ice spire forests and airless crat
 | Orbit the view      | drag                          | drag                         |
 | Zoom                | wheel (after a click)         | pinch                        |
 | Enter a star system | click a marked star           | tap the star, then its label |
-| Land on a planet    | click it, or the Planets list | tap it, then its label       |
+| Land on a planet    | click it or its name          | tap its name                 |
+| Go anywhere         | Map in the dock               | Map in the dock              |
+| Speed up a flight   | `Space` or Faster in the dock | Faster in the dock           |
 | Look around         | drag                          | drag                         |
 | Fly                 | `WASD` / arrows               | joystick                     |
 | Climb / descend     | `Space` or `E` / `C` or `Q`   | ⬆ / ⬇ buttons                |
@@ -36,8 +42,9 @@ painted mesas, red rock canyons, lava fields, ice spire forests and airless crat
 | Time-lapse          | `T`                           | Time-lapse in the dock       |
 | Go back             | `Esc` or the top button       | top button                   |
 
-The dock under the hero has Expand (full screen height) and Pause, plus Tune in galaxy view:
-exposure, glow, nebulae, dust lanes, disk thickness, rotation speed and a quality preset. On
+The dock under the hero has Expand (the whole window) and the star map: a searchable list of
+every system and of the planets around you, with a Surprise me button. Pause stops the scene, and
+Tune, in galaxy view, sets exposure, glow, nebulae, dust lanes, disk thickness, rotation speed and a quality preset. On
 a planet, a small instrument shows the biome, height above ground, speed and local solar time.
 With reduced motion requested, the galaxy starts paused and flights shrink to a quick fade.
 
@@ -52,7 +59,7 @@ so both backends share every shader line.
 
 **It runs off the main thread.** The page hands its canvas to a module worker with
 `transferControlToOffscreen()`; parsing TypeGPU, compiling shaders, generating systems and
-drawing frames all happen there. The page only loads a 7 KB (gzip) UI chunk once it is idle
+drawing frames all happen there. The page only loads an 11 KB (gzip) UI chunk once it is idle
 after `load`, so the galaxy appears on its own — no Explore button — without costing the
 first paint anything. Browsers without OffscreenCanvas run the engine in-page instead.
 
@@ -67,8 +74,8 @@ into a height/climate atlas; flights between levels are log-radial or log-altitu
 TypeScript ([world/terrain.ts](src/lib/galaxy/world/terrain.ts)) for the camera, landing
 sites and LOD decisions. Both use the same integer-hashed noise, so they agree to a metre on
 the GPU; unit tests cover the CPU side and every shader is checked to build for both
-backends. Climate picks the biome mix; ten relief styles (plains, mountains, dunes, mesas,
-canyons, craters, spires, volcanoes…) give each biome its shape.
+backends. Climate picks the biome mix; sixteen relief styles (plains, mountains, dunes, mesas,
+canyons, craters, spires, volcanoes, karst, terraces…) give each biome its shape.
 
 **Detail where it is visible.** Patches split by distance and by geometric error (estimated
 from the CPU twin), so far ridges still get vertices; each level carries only the noise
@@ -81,8 +88,12 @@ lookup tables), a drifting cloud deck that shades the ground, two-cascade sun sh
 binary stars, moonlight and starlight at night, and exposure that adapts from noon to
 midnight. Time-lapse runs a full day in about ten seconds.
 
+**Weather.** What drifts through the air — snow, rain, embers, spores, dust, petals, fireflies —
+follows the biome underfoot. The particles live in a box that wraps around the camera, so a few
+thousand of them fill the world.
+
 **Plants are placed on the GPU.** A placement pass decides, for every cell of a grid around
-the camera, whether one of 26 procedural plant and rock meshes grows there, using the same
+the camera, whether one of 37 procedural plant and rock meshes grows there, using the same
 biome mix as the ground; groves, thickets and clearings come from a low-frequency field.
 Instanced draws add wind, translucent leaves, night glow and shadows.
 
@@ -96,7 +107,7 @@ the galaxy loading automatically:
 | Mobile  | 100         | 100           | 100            | 100 | 1.0 s | 1.2 s | 0 ms | 0   |
 | Desktop | 100         | 100           | 100            | 100 | 0.3 s | 0.3 s | 0 ms | 0   |
 
-The renderer's ~150 KB (gzip) of worker code is fetched after `load` and never touches the
+The renderer's ~165 KB (gzip) of worker code is fetched after `load` and never touches the
 main thread, which is why it does not show up in blocking time. Frames run at 60 fps while you
 interact, fly or stand on a planet; an idle galaxy drops to 30 fps and an idle system to 45.
 Nothing renders while paused, off screen or in a hidden tab, and the render scale drops when

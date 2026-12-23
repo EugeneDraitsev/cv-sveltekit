@@ -816,6 +816,7 @@
     transform: translateX(-50%);
     z-index: 5;
     display: flex;
+    align-items: baseline;
     gap: 1.1rem;
     margin: 0;
     color: rgb(233 236 246 / 0.88);
