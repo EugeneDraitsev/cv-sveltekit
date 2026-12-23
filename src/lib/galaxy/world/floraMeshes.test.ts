@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FLORA_KINDS, buildFloraMeshes } from './floraMeshes';
+import { FLORA_KINDS, buildFloraMeshes, buildGrassMesh } from './floraMeshes';
 
 const FLOATS = 8;
 const SOLID = 0;
@@ -35,8 +35,21 @@ function facing(vertices: Float32Array, part: number) {
   return { triangles: tris.length, volume };
 }
 
+/** Extent of a mesh along each axis; upwards from the ground. */
+function size(vertices: Float32Array) {
+  return [0, 1, 2].map((k) => {
+    let [low, high] = [Infinity, -Infinity];
+    for (let v = k; v < vertices.length; v += FLOATS) {
+      low = Math.min(low, vertices[v]);
+      high = Math.max(high, vertices[v]);
+    }
+    return k === 1 ? high : high - low;
+  });
+}
+
 describe('plant and rock meshes', () => {
   const meshes = buildFloraMeshes();
+  const coarse = buildFloraMeshes(true);
 
   it('exist for every kind, with finite vertices', () => {
     for (const kind of FLORA_KINDS) {
@@ -48,11 +61,27 @@ describe('plant and rock meshes', () => {
   });
 
   it('are lit from the outside', () => {
-    for (const kind of FLORA_KINDS) {
-      for (const part of [SOLID, GLOWING]) {
-        const { triangles, volume } = facing(meshes.get(kind)!.vertices, part);
-        if (triangles) expect(volume, `${kind}, part ${part}`).toBeGreaterThan(0);
+    for (const set of [meshes, coarse])
+      for (const kind of FLORA_KINDS) {
+        for (const part of [SOLID, GLOWING]) {
+          const { triangles, volume } = facing(set.get(kind)!.vertices, part);
+          if (triangles) expect(volume, `${kind}, part ${part}`).toBeGreaterThan(0);
+        }
       }
+  });
+
+  it('keep their shape in the coarse version, for far fewer triangles', () => {
+    let [full, few] = [0, 0];
+    for (const kind of FLORA_KINDS) {
+      const [a, b] = [size(meshes.get(kind)!.vertices), size(coarse.get(kind)!.vertices)];
+      for (let k = 0; k < 3; k++) {
+        expect(b[k] / a[k], `${kind}, axis ${k}`).toBeGreaterThan(0.7);
+        expect(b[k] / a[k], `${kind}, axis ${k}`).toBeLessThan(1.35);
+      }
+      full += meshes.get(kind)!.count;
+      few += coarse.get(kind)!.count;
     }
+    expect(few).toBeLessThan(full * 0.45);
+    expect(buildGrassMesh(true).count).toBeLessThan(buildGrassMesh().count / 5);
   });
 });

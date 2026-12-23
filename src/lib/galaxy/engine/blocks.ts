@@ -123,6 +123,7 @@ export const PlanetBlock = uniformBlock('PlanetParams', {
   /**
    * x: weight of the surface renderer against the orbital sphere drawn
    * beneath it (0..1), for a cross-fade between the two in flight.
+   * y: how far trees are drawn, in metres.
    */
   handoff: 'vec4',
   /** Aurora: colour and strength. */
@@ -143,24 +144,29 @@ export const CascadeBlock = uniformBlock('CascadeParams', {
   cascade: 'vec4',
 });
 
-/** Flora placement grids around the camera (one entry per layer). */
-export const FLORA_LAYERS = 10;
-export const FloraBlock = uniformBlock('FloraParams', {
-  /** atlas x, atlas y, grid size, flora kind (-1: grass). */
-  layerA: ['vec4', FLORA_LAYERS],
-  /** grid origin cell (u, v), cells per face edge, cube face. */
-  layerB: ['vec4', FLORA_LAYERS],
-  /** origin cell centre direction, |F| of its cube point. */
-  layerC: ['vec4', FLORA_LAYERS],
-  /** origin centre minus eye (body frame, radii), fade radius (radii). */
-  layerD: ['vec4', FLORA_LAYERS],
-  /** layer count, metres per radius, height octaves, placement atlas size. */
+/** Chunks of plants placed in one pass at most. */
+export const FLORA_JOBS = 64;
+/** Chunks of plants in one draw at most. */
+export const FLORA_CHUNKS = 128;
+
+/** Chunks to lay out in the placement atlas. */
+export const FloraPlaceBlock = uniformBlock('FloraPlaceParams', {
+  /** first texel of the tile (x, y), flora kind (-1: grass), unused. */
+  tile: ['vec4', FLORA_JOBS],
+  /** first cell (u, v), cells per face edge, cube face. */
+  cell: ['vec4', FLORA_JOBS],
+  /** direction of the chunk's middle, |F| of its cube point. */
+  origin: ['vec4', FLORA_JOBS],
+  /** atlas size, metres per radius, height octaves, cells along a chunk. */
   params: 'vec4',
 });
 
-/** Per-draw selector of the flora layer. */
+/** The plants of one kind that a frame shows; its draws share it. */
 export const FloraDrawBlock = uniformBlock('FloraDraw', {
+  /** flora kind (-1: grass), reach (radii), metres per radius, atlas size in tiles. */
   layer: 'vec4',
+  /** middle of the chunk minus eye (radii), 2 × tile + how grown up (0..1). */
+  chunks: ['vec4', FLORA_CHUNKS],
 });
 
 export const PostBlock = uniformBlock('PostParams', {

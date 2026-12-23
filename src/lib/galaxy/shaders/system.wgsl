@@ -400,6 +400,8 @@ fn orbitLines(rd: vec3f, limit: f32) -> vec3f {
 
 // Colour (premultiplied) and coverage of everything in the system along rd.
 fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
+  let across: vec3f = dpdx(rd);
+  let down: vec3f = dpdy(rd);
   var hit: Hit;
   hit.t = limit;
   hit.kind = -1;
@@ -474,22 +476,38 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
       // derivatives of this height, and finer octaves flip it pixel by pixel
       // into a checkerboard, worst at the low render scales phones use.
       let octaves: i32 = clamp(i32(log2(0.0238 / max(footprint, 0.000001))) + 1, 2, 8);
-      let ground: vec3f = terrainAt(row, planet, n, octaves);
-      let h: f32 = ground.x;
+      // A planet a few dozen pixels wide packs whole biomes, seas and clouds
+      // into each of them, and one sample would sparkle as it turns: take four.
+      let taps: i32 = select(1, 4, footprint > 0.018);
+      var places: mat4x4f = mat4x4f(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+      var grounds: mat4x4f = mat4x4f(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
+      for (var k: i32 = 0; k < 4; k = k + 1) {
+        if (k >= taps) {
+          break;
+        }
+        var at: vec3f = n;
+        if (taps > 1) {
+          let turn: f32 = f32(k) * 1.5707963 + 0.32;
+          let ray: vec3f = normalize(rd + (across * cos(turn) + down * sin(turn)) * 0.4);
+          let s: vec2f = traceSphere(center, radius, ray);
+          if (s.x > 0.0) {
+            at = toBody(i, normalize(ray * s.x - center));
+          }
+        }
+        places[k] = vec4f(at, 0.0);
+        grounds[k] = vec4f(terrainAt(row, planet, at, octaves), 0.0);
+      }
+      let share: f32 = 1.0 / f32(taps);
+      let h: f32 = (grounds[0].x + grounds[1].x + grounds[2].x + grounds[3].x) * share;
       let hx: f32 = dpdxFine(h);
       let hy: f32 = dpdyFine(h);
       let px: vec3f = dpdxFine(p);
       let py: vec3f = dpdyFine(p);
+      let spread: vec2f = vec2f(length(fwidth(n)), length(fwidth(n * (1.0 + max(h, 0.0)))));
       // Fine colour variation only where a pixel resolves it.
       let detail: f32 = gnoise(n * 900.0) * (1.0 - smoothstep(0.0002, 0.0006, footprint));
-      if (h < 0.0 && planet.water > 0.5) {
-        let depth: f32 = clamp(-h / max(planet.relief, 0.0001) * 3.0, 0.0, 1.0);
-        albedo = mix(planetTexel(row, 3).rgb, planetTexel(row, 4).rgb, sqrt(depth));
-        spec = select(0.55, 0.15, planet.water > 2.5 && planet.water < 3.5);
-        if (planet.water > 1.5 && planet.water < 2.5) {
-          emission = planetTexel(row, 3).rgb * (2.5 - depth * 1.5);
-        }
-      } else {
+      var slope: f32 = 0.0;
+      if (h >= 0.0 || planet.water < 0.5) {
         // Derivative bump: relief shading without extra height samples. Where
         // the height jumps by a good share of the relief within one pixel
         // (canyon walls, terraces seen from orbit), the feature is
@@ -506,19 +524,39 @@ fn renderSystem(rd: vec3f, limit: f32) -> vec4f {
           let g: vec3f = grad * 1.6 * resolved;
           normal = normalize(worldN - g / max(1.0, length(g) * 1.4));
         }
-        let slope: f32 = clamp(1.0 - dot(normal, worldN), 0.0, 1.0) * 6.0 * resolved;
-        let m: Material = surfaceMaterial(row, planet, n, max(h, 0.0), slope, ground.yz, detail * 0.5);
-        albedo = m.albedo;
-        emission = m.emission;
+        slope = clamp(1.0 - dot(normal, worldN), 0.0, 1.0) * 6.0 * resolved;
       }
-    }
-    // Clouds, drifting in their own slow rotation.
-    let cover: f32 = planetTexel(row, 4).w;
-    if (cover > 0.01) {
-      let cn: vec3f = rotateY(n, sys.planetInfo[i].z);
-      let clouds: f32 = cloudDensity(cn, planet.offset, cover, 5) * select(1.0, 0.0, planet.giant > 0.5);
-      albedo = mix(albedo, planetTexel(row, 7).rgb, clouds * 0.92);
-      spec = spec * (1.0 - clouds);
+      let cover: f32 = planetTexel(row, 4).w;
+      albedo = vec3f(0.0);
+      for (var k: i32 = 0; k < 4; k = k + 1) {
+        if (k >= taps) {
+          break;
+        }
+        let at: vec3f = places[k].xyz;
+        let ground: vec3f = grounds[k].xyz;
+        var tint: vec3f = vec3f(0.0);
+        var shine: f32 = 0.0;
+        if (ground.x < 0.0 && planet.water > 0.5) {
+          let depth: f32 = clamp(-ground.x / max(planet.relief, 0.0001) * 3.0, 0.0, 1.0);
+          tint = mix(planetTexel(row, 3).rgb, planetTexel(row, 4).rgb, sqrt(depth));
+          shine = select(0.55, 0.15, planet.water > 2.5 && planet.water < 3.5);
+          if (planet.water > 1.5 && planet.water < 2.5) {
+            emission = emission + planetTexel(row, 3).rgb * (2.5 - depth * 1.5) * share;
+          }
+        } else {
+          let m: Material = surfaceMaterial(row, planet, at, max(ground.x, 0.0), slope, ground.yz, detail * 0.5, spread);
+          tint = m.albedo;
+          emission = emission + m.emission * share;
+        }
+        // Clouds, drifting in their own slow rotation.
+        if (cover > 0.01) {
+          let clouds: f32 = cloudDensity(rotateY(at, sys.planetInfo[i].z), planet.offset, cover, 5);
+          tint = mix(tint, planetTexel(row, 7).rgb, clouds * 0.92);
+          shine = shine * (1.0 - clouds);
+        }
+        albedo = albedo + tint * share;
+        spec = spec + shine * share;
+      }
     }
     var light: vec3f = vec3f(0.0);
     for (var s: i32 = 0; s < 2; s = s + 1) {

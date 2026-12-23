@@ -135,9 +135,10 @@ export class PlanetLayer {
     this.jobBuffer = backend.createBuffer('vertex', this.jobData.byteLength);
     this.uniform = backend.createUniform(PlanetBlock);
     this.flora = new FloraLayer(backend, {
-      grass: quality.name === 'high' ? 112 : quality.name === 'medium' ? 72 : 0,
-      maxGrid: quality.name === 'high' ? 64 : 40,
-      layers: quality.name === 'high' ? 8 : 5,
+      grass: quality.name === 'high' ? 80 : quality.name === 'medium' ? 56 : 0,
+      reach: quality.name === 'high' ? 1 : quality.name === 'medium' ? 0.85 : 0.6,
+      atlas: compact ? 448 : 512,
+      budget: compact ? 24 : 48,
     });
     this.shadowSize = quality.name === 'high' ? 2048 : 1024;
     this.shadowMaps = [0, 1].map((i) =>
@@ -297,7 +298,6 @@ export class PlanetLayer {
 
   /** Select patches for this frame and lay out the instance data. */
   update(view: PlanetView, buildBudget: number, planet: PlanetData, now: number) {
-    this.flora.update(planet, view.eye, now);
     const { eye, basis, tanHalf, aspect } = view;
     const wide = tanHalf * aspect;
     // A sphere reaches this much further sideways past a slanted edge.
@@ -314,10 +314,27 @@ export class PlanetLayer {
         x < zz * wide * margin + radius * reachX && y < zz * tanHalf * margin + radius * reachY
       );
     };
+    // Shadows switch on and off with the light (writeUniform, later in the
+    // frame); plants go by the last frame's word.
+    this.flora.update(
+      planet,
+      {
+        ...view,
+        height: this.height || 720,
+        shadow: this.shadowsLive ? CASCADES[0] * Math.SQRT2 : 0,
+        // Only the large maps have texels a tree does not vanish in.
+        farShadow: this.shadowSize > 1024,
+      },
+      now,
+    );
     // The tree keeps a wide margin: patches just out of view still cast
     // shadows into it and are there when the camera turns.
     this.tree.update(eye, inView);
-    const budget = this.tree.leaves.length ? buildBudget : Math.max(buildBudget, 48);
+    // More when a fast flight leaves a backlog: it is gone in a few frames.
+    const backlog = Math.min(Math.ceil(this.tree.pending.length / 6), buildBudget * 4);
+    const budget = this.tree.leaves.length
+      ? Math.max(buildBudget, backlog)
+      : Math.max(buildBudget, 48);
     this.jobs = this.tree.pending.slice(0, Math.min(budget, 64));
     const jd = this.jobData;
     this.jobs.forEach((n, i) => {
@@ -428,6 +445,7 @@ export class PlanetLayer {
     this.moteCount = Math.round(this.motes * s[PlanetBlock.offsets.weather + 1]);
     s[PlanetBlock.offsets.weatherColor + 3] = meters;
     data.set('shadow', SHADOW_DEPTH_RANGE / meters, this.shadowSize, enabled ? 1 : 0, 0);
+    s[PlanetBlock.offsets.handoff + 1] = this.flora.treeReach;
     this.backend.writeUniform(this.uniform, s);
     this.shadowsLive = enabled;
     if (enabled) this.selectShadowCasters(x, y, eye, extents);
@@ -502,7 +520,7 @@ export class PlanetLayer {
           count: this.indexCount,
           instances: this.shadowCounts[c],
         });
-        this.flora.drawShadow(pass, this.uniform, this.cascadeUniforms[c]);
+        this.flora.drawShadow(pass, this.uniform, this.cascadeUniforms[c], c);
       }
       pass.end();
     }

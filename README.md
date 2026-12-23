@@ -104,7 +104,9 @@ thousand of them fill the world.
 **Plants are placed on the GPU.** A placement pass decides, for every cell of a grid around
 the camera, whether one of 37 procedural plant and rock meshes grows there, using the same
 biome mix as the ground; groves, thickets and clearings come from a low-frequency field.
-Instanced draws add wind, translucent leaves, night glow and shadows.
+Chunks are placed once, ahead of the camera, so nothing pops up in flight; a CPU twin of the rule
+lists and culls the plants to draw. Instanced draws add wind, translucent leaves, night glow and
+shadows.
 
 ## Performance
 

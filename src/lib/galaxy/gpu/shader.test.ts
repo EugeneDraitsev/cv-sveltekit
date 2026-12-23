@@ -13,6 +13,15 @@ const PROGRAMS: PipelineDesc[] = [space, planet, flora].flatMap((module) =>
     .map(([, make]) => (make as () => PipelineDesc)()),
 );
 
+/** Words GLSL ES 3.00 keeps for itself that WGSL would take as a name. */
+const RESERVED = new Set(
+  `active asm cast class common coherent dmat2 dmat3 dmat4 double dvec2 dvec3 dvec4 external filter
+  fixed flat fvec2 fvec3 fvec4 goto half hvec2 hvec3 hvec4 in inline inout input interface invariant
+  layout long namespace noinline noperspective out output packed partition patch precision public
+  readonly resource restrict sample short sizeof smooth static subroutine superp template this
+  typedef uniform union unsigned using varying volatile writeonly`.split(/\s+/),
+);
+
 describe('WGSL → GLSL translation', () => {
   it('rewrites declarations, signatures and built-ins', () => {
     const glsl = wgslToGlsl(
@@ -112,6 +121,25 @@ describe('shader sources', () => {
     query: '?raw',
     import: 'default',
     eager: true,
+  });
+
+  it('name nothing with a word GLSL reserves', () => {
+    const taken = new Set<string>();
+    for (const { label, code } of PROGRAMS)
+      for (const [, name] of code.matchAll(/\b(?:let|var|const|fn)\s+(\w+)/g))
+        if (RESERVED.has(name)) taken.add(`${label}: ${name}`);
+    expect([...taken]).toEqual([]);
+  });
+
+  // pow() of a negative number is NaN on a GPU, even squared: a white or black
+  // pixel that bloom then spreads. Squares are written as products.
+  it('never raise a difference to a power', () => {
+    const risky: string[] = [];
+    for (const [file, code] of Object.entries(sources))
+      if (file.endsWith('.wgsl'))
+        for (const [call] of (code as string).matchAll(/pow\(\(?[\w.[\]]+ - .*/g))
+          if (!/^pow\(1\.0 - (?:clamp|max|abs)\(/.test(call)) risky.push(`${file}: ${call}`);
+    expect(risky).toEqual([]);
   });
 
   it('never call smoothstep with reversed literal edges', () => {

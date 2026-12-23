@@ -135,7 +135,9 @@ fn biomeGround(row: i32, index: i32, t: f32, slope: f32, wet: f32, detail: f32, 
 }
 
 // Full surface material at direction `n` with height `h` (planet radii).
-fn surfaceMaterial(row: i32, planet: Planet, n: vec3f, h: f32, slope: f32, climate: vec2f, detail: f32) -> Material {
+// `spread`: how fast direction and place change across a pixel. The caller
+// takes them, for derivatives do not belong inside a loop.
+fn surfaceMaterial(row: i32, planet: Planet, n: vec3f, h: f32, slope: f32, climate: vec2f, detail: f32, spread: vec2f) -> Material {
   let top: vec3f = topBiomes(row, planet, climate);
   let meters: f32 = planetTexel(row, 2).y * 100000.0;
   let shore: f32 = select(0.0, 1.0 - smoothstep(0.0, 9.0 / meters, h), planet.water > 0.5 && planet.water < 1.5);
@@ -150,9 +152,6 @@ fn surfaceMaterial(row: i32, planet: Planet, n: vec3f, h: f32, slope: f32, clima
   // Where the point really is: patterns taken from the bare direction would
   // smear down every cliff.
   let p: vec3f = n * (1.0 + h);
-  // How fast direction and place change across a pixel. Taken here, once:
-  // derivatives do not belong inside the loop below.
-  let spread: vec2f = vec2f(length(fwidth(n)), length(fwidth(p)));
   let w: f32 = smoothstep(0.0, 1.0, top.z + detail * 0.18);
   var m: Material;
   m.albedo = vec3f(0.0);

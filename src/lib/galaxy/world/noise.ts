@@ -37,6 +37,15 @@ function gradDot(ix: number, iy: number, iz: number, fx: number, fy: number, fz:
 const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
+const plant: [number, number, number] = [0, 0, 0];
+
+/** Where in its cell a plant stands (two numbers) and how likely; see floraHash in WGSL. */
+export function plantHash(iu: number, iv: number, salt: number) {
+  pcg3(iu, iv, salt);
+  for (let k = 0; k < 3; k++) plant[k] = (hx[k] & 65535) / 65535;
+  return plant;
+}
+
 export function gnoise(x: number, y: number, z: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);

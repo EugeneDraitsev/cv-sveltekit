@@ -1,3 +1,37 @@
+# Performance — nothing late, nothing flickering, December 23, 2026
+
+Three complaints from the preview: noise in the view of a star system, white pixels flashing over
+some planets, and plants and hills that turned up late in flight.
+
+| WebGL2 in software                                        | Before    | After    |
+| --------------------------------------------------------- | --------- | -------- |
+| Flicker of a still system view, mean change per frame     | 4.41      | 0.003    |
+| Pixels that flash for one frame, worst biome found        | 115       | 15       |
+| Terrain patches missing near the camera, fast flight, p90 | 36–47     | 0        |
+| Distance at which trees appear                            | 260 m     | 640 m    |
+| Vertices of the plants in view, jungle                    | 11.8 M    | 1.7 M    |
+| Plants of one frame, jungle / meadow                      | 361 / 162 | 170 / 18 |
+
+Flashes were counted in flight at 25 m, at 625×360: all 57 biomes now, six of them before. A flash is
+a pixel brighter than everything within three pixels of it, one frame earlier and one frame later. The last row is in
+milliseconds.
+
+- **Noise per frame is gone.** The core of the galaxy is lit analytically, the dither of the volume
+  stands still, and a second pass settles what the ray march leaves behind.
+- **White pixels** came from powers of slightly negative numbers (NaN, which bloom spread),
+  specks of snow and pollen that jumped metres between two frames, and leaves thinner than a pixel.
+  Specks are now smeared along their path and fade with speed; small plants end where they would
+  get smaller than a pixel.
+- **Distant planets take four samples a pixel.** A planet of thirty pixels packs whole biomes into
+  each of them and used to sparkle as it turned.
+- **Plants are placed once, ahead of the camera.** Chunks of 16×16 cells are placed when they come
+  near, and kept. The CPU twin of the placement rule lists the cells that can hold a plant (checked:
+  0 of 105,000 placed plants missing from the lists), culls each plant and picks one of two meshes. It
+  costs about a millisecond a frame in fast flight and stops after 2.5.
+- **Terrain loads what is largest on screen first**, not the coarsest level first.
+
+---
+
 # Performance — faster start, December 23, 2026
 
 The wait for the galaxy was mostly the wait for its shaders.
@@ -118,14 +152,15 @@ numbers are a little worse, as before; compare like with like.
   a 150 km planet. Patches split by distance from the actual ground (not sea level) and, from
   the slots left over, by geometric error estimated from the CPU terrain twin.
 - **Plants.** A placement pass writes positions for up to ten plant layers and a grass layer
-  into a 256² atlas each frame; instanced draws read it, so the CPU never touches instances.
+  into an atlas, chunk by chunk, once per chunk; instanced draws read it. The CPU only lists the
+  cells to draw, plant by plant, with a full mesh close by and a coarse one beyond 18 heights.
 - **Shadows.** Two cascades (150 m and 2.6 km), texel-snapped; casters are culled by their
   light-space footprint and the caster list reuses one buffer.
 
 ## Validation
 
-- `bun run test:unit` (103 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
-  meshes, the census of the galaxy, system generation limits and determinism, noise and terrain
+- `bun run test:unit` (115 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
+  meshes and chunks, the census of the galaxy, system generation limits and determinism, noise and terrain
   continuity (no tears), landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
   GLSL build of every pipeline.
 - `bun run test:e2e` (9 tests): routes, titles and landmarks, and the galaxy mounting on its

@@ -265,7 +265,8 @@ fn fs(fsIn: Varyings) -> FragOut {
     let micro: f32 = taps.y * near;
     let detail: f32 = broad + meso * 0.35 + micro * 0.2;
     let slope: f32 = clamp(1.0 - dot(fsIn.normal, n), 0.0, 1.0) * 4.0;
-    let m: Material = surfaceMaterial(row, planet, n, h, slope, climate, detail);
+    let spread: vec2f = vec2f(length(fwidth(n)), length(fwidth(n * (1.0 + h))));
+    let m: Material = surfaceMaterial(row, planet, n, h, slope, climate, detail, spread);
     var albedo: vec3f = m.albedo;
     // Exposed rock shows sedimentary strata: warped horizontal layers a few
     // metres thick, each with its own tone, separated by darker seams.
@@ -291,7 +292,7 @@ fn fs(fsIn: Varyings) -> FragOut {
     // Forests read as canopy from afar, where the instanced trees end.
     let top: vec3f = topBiomes(row, planet, climate);
     let forest: f32 = mix(canopyDensity(row, i32(top.y)), canopyDensity(row, i32(top.x)), top.z);
-    let canopy: f32 = smoothstep(180.0, 420.0, distM) * forest * (1.0 - m.snow) * (1.0 - smoothstep(0.25, 0.6, slope / 4.0));
+    let canopy: f32 = smoothstep(pl.handoff.y * 0.45, pl.handoff.y, distM) * forest * (1.0 - m.snow) * (1.0 - smoothstep(0.25, 0.6, slope / 4.0));
     albedo = mix(albedo, m.foliage * (0.45 + broad * 0.2), canopy * 0.85);
     // Grass reads brighter and greener close up, where the blades stand.
     albedo = mix(albedo, m.foliage * 0.8, m.grass * 0.35 * near);
@@ -515,7 +516,7 @@ fn vs(vsIn: VertexIn) -> Varyings {
   let dist: f32 = max(length(world), 0.001);
   let edge: vec3f = abs(p) / side;
   // The faster the eye, the further off it still makes out a single speck.
-  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(0.5, 1.6, dist / (1.0 + pl.weatherFlow.w * 0.1));
+  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(1.0, 4.0, dist / (1.0 + pl.weatherFlow.w * 0.1));
   // Never thinner than two pixels: fainter instead.
   let pixel: f32 = dist * pl.eye.w * 2.0 / pl.viewport.y;
   let size: f32 = max(m.size, pixel);
@@ -564,12 +565,19 @@ fn vs(vsIn: VertexIn) -> Varyings {
   strength = strength * (1.0 - smoothstep(calm.x, calm.y, pl.weatherFlow.w));
   if (kind == 2) {
     strength = strength * 0.3;
+  } else if (kind == 1) {
+    strength = strength * 0.75;
+  } else if (kind == 4 || kind == 5) {
+    // Pollen and dust let the view through.
+    strength = strength * 0.5;
   }
   if (kind == 7) {
     // Each firefly keeps its own slow beat.
     strength = strength * smoothstep(0.1, 0.8, sin(time * (0.8 + h.x) + h.y * TAU));
   }
-  let shone: vec3f = pl.weatherColor.rgb * mix(light, vec3f(2.6), m.glow);
+  // Full sunlight would burn every flake into a hard white disc.
+  let soft: vec3f = light / (1.0 + max(light.x, max(light.y, light.z)) * 0.6);
+  let shone: vec3f = pl.weatherColor.rgb * mix(soft, vec3f(2.6), m.glow);
   // Some alpha even where it only adds light: edge smoothing (post.wgsl) keeps
   // off marked pixels, it would turn every speck into a little cross.
   o.tint = vec4f(shone * strength, strength * max(1.0 - m.glow, 0.05));
@@ -580,7 +588,8 @@ fn fs(fsIn: Varyings) -> FragOut {
   let stored: vec4f = textureLoad(distTex, vec2i(floor(fsIn.position.xy)), 0);
   let hidden: bool = stored.w > 0.5 && stored.x < fsIn.dist;
   let d: f32 = length(fsIn.uv);
-  let soft: f32 = select(1.0 - smoothstep(0.25, 1.0, d), 0.0, hidden);
+  let disc: f32 = 1.0 - smoothstep(0.0, 1.0, d);
+  let soft: f32 = select(disc, 0.0, hidden);
   o.color0 = fsIn.tint * (soft * pl.handoff.x);
   return o;
 }`,

@@ -95,7 +95,14 @@ export const FLORA_SPACING: Record<FloraKind, number> = {
 
 class MeshBuilder {
   data: number[] = [];
-  constructor(private rng: Rng) {}
+  /**
+   * `coarse` builds the same plant, from the same random numbers, with about
+   * a quarter of the triangles: for plants a few dozen pixels tall.
+   */
+  constructor(
+    private rng: Rng,
+    readonly coarse = false,
+  ) {}
 
   tri(
     a: V3,
@@ -130,6 +137,13 @@ class MeshBuilder {
     const axis = normalize(sub(b, a));
     const t = perpendicular(axis);
     const u = cross(axis, t);
+    if (this.coarse) {
+      // Fewer sides, a little wider: as broad on screen as the round one.
+      const fewer = Math.max(3, Math.ceil(sides * 0.55));
+      // Slender stems more so: thinner than a pixel they would flicker.
+      const wider = Math.sqrt(area(sides) / area(fewer)) * (Math.max(ra, rb) < 0.35 ? 1.35 : 1);
+      [sides, ra, rb] = [fewer, ra * wider, rb * wider];
+    }
     const ring = (c: V3, r: number, i: number): [V3, V3] => {
       const ang = (i / sides) * Math.PI * 2;
       const dir = add(scale(t, Math.cos(ang)), scale(u, Math.sin(ang)));
@@ -143,7 +157,7 @@ class MeshBuilder {
       this.tri(p0, q0, p1, n0, m0, n1, part, sway(p0), sway(q0), sway(p1));
       this.tri(p1, q0, q1, n1, m0, m1, part, sway(p1), sway(q0), sway(q1));
     }
-    if (rb > 0.001) {
+    if (rb > (this.coarse ? 0.3 : 0.001)) {
       for (let i = 0; i < sides; i++) {
         const [q0] = ring(b, rb, i);
         const [q1] = ring(b, rb, i + 1);
@@ -162,9 +176,15 @@ class MeshBuilder {
     detail = 1,
     flat = false,
   ) {
-    const { vertices, faces } = icosphere(detail);
-    const pts = vertices.map((v) => {
-      const k = 1 + range(this.rng, -jitter, jitter);
+    const lumps = icosphere(detail).vertices.map(() => 1 + range(this.rng, -jitter, jitter));
+    const { vertices, faces } = !this.coarse
+      ? icosphere(detail)
+      : detail
+        ? icosphere(detail - 1)
+        : OCTAHEDRON;
+    const pts = vertices.map((v, i) => {
+      // The first vertices of a finer sphere are those of the coarser one.
+      const k = vertices === OCTAHEDRON.vertices ? 1.18 : lumps[i];
       return add(c, [v[0] * radii[0] * k, v[1] * radii[1] * k, v[2] * radii[2] * k] as V3);
     });
     const normals = vertices.map((v) =>
@@ -190,6 +210,15 @@ class MeshBuilder {
 
   /** A double-sided ribbon through `points` with per-point width. */
   ribbon(points: V3[], widths: number[], side: V3, part: number, sway: (p: V3) => number) {
+    if (this.coarse) {
+      // Stalks thinner than a pixel would only flicker.
+      if (Math.max(...widths) < 0.05) return;
+      if (points.length > 3) {
+        const middle = points.length >> 1;
+        const keep = <T>(list: T[]) => [list[0], list[middle], list[list.length - 1]];
+        [points, widths] = [keep(points), keep(widths)];
+      }
+    }
     for (let i = 0; i < points.length - 1; i++) {
       const a = points[i];
       const b = points[i + 1];
@@ -201,6 +230,8 @@ class MeshBuilder {
       const b1 = add(b, wb);
       this.flatTri(a0, b0, a1, part, sway);
       this.flatTri(a1, b0, b1, part, sway);
+      // The shader turns the normal of a leaf toward the eye.
+      if (this.coarse) continue;
       this.flatTri(a1, b0, a0, part, sway);
       this.flatTri(b1, b0, a1, part, sway);
     }
@@ -217,6 +248,7 @@ class MeshBuilder {
     part: number,
     sway: (p: V3) => number,
   ) {
+    if (this.coarse) sides = Math.max(3, sides - 2);
     const axis = normalize(dir);
     const t = perpendicular(axis);
     const u = cross(axis, t);
@@ -257,6 +289,36 @@ const normalize = (a: V3): V3 => {
 };
 const perpendicular = (n: V3): V3 =>
   normalize(Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0]));
+
+/** Area of a regular polygon with `n` corners on the unit circle. */
+const area = (n: number) => (n / 2) * Math.sin((2 * Math.PI) / n);
+
+/** Tilted, so that a blob ends in an edge instead of a spike. */
+const OCTAHEDRON: { vertices: V3[]; faces: [number, number, number][] } = {
+  vertices: (
+    [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ] as V3[]
+  ).map(([x, y, z]) => {
+    const [a, b] = [x * 0.72 - y * 0.694, x * 0.694 + y * 0.72];
+    return [a * 0.94 + z * 0.342, b, z * 0.94 - a * 0.342];
+  }),
+  faces: [
+    [2, 4, 0],
+    [2, 0, 5],
+    [2, 5, 1],
+    [2, 1, 4],
+    [3, 0, 4],
+    [3, 5, 0],
+    [3, 1, 5],
+    [3, 4, 1],
+  ],
+};
 
 let icoCache: Map<number, { vertices: V3[]; faces: [number, number, number][] }> | null = null;
 function icosphere(detail: number) {
@@ -356,7 +418,7 @@ function canopyTree(
       i === 0 ? height * 0.18 : range(rng, -0.05, 0.12) * height,
       Math.sin(a) * r,
     ]);
-    if (i > 0)
+    if (i > 0 && !m.coarse)
       m.cylinder(
         add(top, [0, -height * 0.08, 0]),
         c,
@@ -397,8 +459,9 @@ const GENERATORS: Record<FloraKind, Generator> = {
       const t = i / 6;
       pts.push([bend * t * t, h * t, 0]);
     }
-    for (let i = 0; i < 6; i++)
-      m.cylinder(pts[i], pts[i + 1], 0.28 - i * 0.025, 0.25 - i * 0.025, 6, 0, sway);
+    const step = m.coarse ? 3 : 1;
+    for (let i = 0; i < 6; i += step)
+      m.cylinder(pts[i], pts[i + step], 0.28 - i * 0.025, 0.25 - i * 0.025, 6, 0, sway);
     const crown = pts[6];
     for (let f = 0; f < 8; f++) {
       const a = (f / 8) * Math.PI * 2 + range(rng, -0.2, 0.2);
@@ -749,6 +812,7 @@ const GENERATORS: Record<FloraKind, Generator> = {
       m.cylinder(mid, top, 0.075, 0.02, 4, 1, sway);
       // Sprays of long leaves in the upper half.
       for (let k = 0; k < 6; k++) {
+        if (m.coarse && k % 2) continue;
         const t = 0.4 + (k / 6) * 0.6;
         const at = add(base, [lean[0] * t * t, tall * t, lean[2] * t * t]);
         const a = k * 2.4 + i;
@@ -759,7 +823,7 @@ const GENERATORS: Record<FloraKind, Generator> = {
             add(at, add(scale(dir, 0.8), [0, 0.15, 0])),
             add(at, add(scale(dir, 1.7), [0, -0.5, 0])),
           ],
-          [0.1, 0.5, 0.03],
+          m.coarse ? [0.2, 0.9, 0.06] : [0.1, 0.5, 0.03],
           cross(dir, [0, 1, 0]),
           1,
           () => 1,
@@ -816,6 +880,7 @@ const GENERATORS: Record<FloraKind, Generator> = {
         m.tri(p1, q0, q1, n[1], n[2], n[3], part, 0.8, 1, 1);
       }
     }
+    const broad = m.coarse ? 1.8 : 1;
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2 + range(rng, -0.15, 0.15);
       const r = range(rng, 1.2, 3);
@@ -823,8 +888,21 @@ const GENERATORS: Record<FloraKind, Generator> = {
       const length = range(rng, 2.5, 5);
       const mid = add(top, [Math.cos(a) * 0.25, -length * 0.5, Math.sin(a) * 0.25]);
       const end = add(top, [0, -length, 0]);
-      m.ribbon([top, mid], [0.22, 0.12], [-Math.sin(a), 0, Math.cos(a)], 1, () => 1);
-      m.ribbon([mid, end], [0.12, 0.04], [-Math.sin(a), 0, Math.cos(a)], 3, () => 1);
+      if (m.coarse && i % 2) continue;
+      m.ribbon(
+        [top, mid],
+        [0.22 * broad, 0.12 * broad],
+        [-Math.sin(a), 0, Math.cos(a)],
+        1,
+        () => 1,
+      );
+      m.ribbon(
+        [mid, end],
+        [0.12 * broad, 0.04 * broad],
+        [-Math.sin(a), 0, Math.cos(a)],
+        3,
+        () => 1,
+      );
     }
   },
   agave: (m, rng) => {
@@ -986,19 +1064,29 @@ const GENERATORS: Record<FloraKind, Generator> = {
     const sway = byHeight(h, 1.7);
     const lean: V3 = [range(rng, -0.6, 0.6), 0, range(rng, -0.6, 0.6)];
     const stem = (t: number): V3 => [lean[0] * t * t, h * t - 0.2, lean[2] * t * t];
-    for (let i = 0; i < 4; i++)
-      m.cylinder(stem(i / 4), stem((i + 1) / 4), 0.24 - i * 0.05, 0.19 - i * 0.05, 6, 1, sway);
+    const joint = m.coarse ? 2 : 1;
+    for (let i = 0; i < 4; i += joint)
+      m.cylinder(
+        stem(i / 4),
+        stem((i + joint) / 4),
+        0.24 - i * 0.05,
+        0.24 - (i + joint) * 0.05,
+        6,
+        1,
+        sway,
+      );
     // Whorls of thin branches, shorter toward the tip.
     for (let k = 0; k < 7; k++) {
       const t = 0.28 + (k / 7) * 0.68;
       const at = stem(t);
       const length = 2.6 * (1.12 - t);
-      for (let i = 0; i < 9; i++) {
-        const a = (i / 9) * Math.PI * 2 + k * 0.35;
+      const branches = m.coarse ? 5 : 9;
+      for (let i = 0; i < branches; i++) {
+        const a = (i / branches) * Math.PI * 2 + k * 0.35;
         const dir: V3 = [Math.cos(a), 0, Math.sin(a)];
         m.ribbon(
           [at, add(at, add(scale(dir, length), [0, length * 0.55, 0]))],
-          [0.2, 0.03],
+          m.coarse ? [0.34, 0.06] : [0.2, 0.03],
           cross(dir, [0, 1, 0]),
           1,
           sway,
@@ -1030,11 +1118,11 @@ export interface FloraMesh {
 }
 
 /** Build every flora mesh (a few hundred kilobytes, built once per session). */
-export function buildFloraMeshes(): Map<FloraKind, FloraMesh> {
+export function buildFloraMeshes(coarse = false): Map<FloraKind, FloraMesh> {
   const out = new Map<FloraKind, FloraMesh>();
   FLORA_KINDS.forEach((kind, i) => {
     const rng = mulberry32(9157 + i * 131);
-    const m = new MeshBuilder(rng);
+    const m = new MeshBuilder(rng, coarse);
     GENERATORS[kind](m, rng);
     const vertices = m.build();
     let height = 0;
@@ -1044,8 +1132,11 @@ export function buildFloraMeshes(): Map<FloraKind, FloraMesh> {
   return out;
 }
 
-/** A clump of curved grass blades, 1 m tall (scaled by the biome's grass height). */
-export function buildGrassMesh(): FloraMesh {
+/**
+ * A clump of curved grass blades, 1 m tall (scaled by the biome's grass
+ * height). `coarse`: fewer, broader blades of one triangle each.
+ */
+export function buildGrassMesh(coarse = false): FloraMesh {
   const rng = mulberry32(4242);
   const data: number[] = [];
   const push = (p: V3, n: V3, sway: number) => data.push(...p, ...n, 1, sway);
@@ -1057,7 +1148,16 @@ export function buildGrassMesh(): FloraMesh {
     const bend: V3 = [-side[2] * range(rng, 0.15, 0.4), 0, side[0] * range(rng, 0.15, 0.4)];
     const h = range(rng, 0.55, 1);
     const width = range(rng, 0.035, 0.06);
-    const normal = normalize(cross(side, [0, 1, 0]));
+    // Lit much like the ground below: blades with normals of their own turn
+    // dark one by one, and far away they would read as black specks.
+    const normal = normalize(add(cross(side, [0, 1, 0]), [0, coarse ? 3 : 1, 0]));
+    if (coarse) {
+      if (b > 3) break;
+      push(sub(base, scale(side, width * 2.2)), normal, 1);
+      push(add(base, add([0, h * 0.95, 0], bend)), normal, 1);
+      push(add(base, scale(side, width * 2.2)), normal, 1);
+      continue;
+    }
     const pts: V3[] = [];
     for (let s = 0; s <= 3; s++) {
       const t = s / 3;

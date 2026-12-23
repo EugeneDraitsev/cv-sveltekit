@@ -283,17 +283,20 @@ export class Quadtree {
         .slice(0, Math.floor(this.errorBudget / 4))
         .map((c) => c.key),
     );
-    // Deduplicate and build the nearest first.
-    const seen = new Set<number>();
-    this.pending = pending
-      .filter((n) => (seen.has(n.key) ? false : (seen.add(n.key), true)))
-      .toSorted((a, b) => a.level - b.level || this.distance(a, eye) - this.distance(b, eye));
+    // Deduplicate, and build first what is largest on screen: in a fast flight
+    // the ground right ahead must not wait for refined ridges on the horizon.
+    const urgency = new Map<PatchNode, number>();
+    for (const n of pending)
+      if (!urgency.has(n))
+        urgency.set(n, n.level < 3 ? n.level - 3 : this.distance(n, eye) / n.angle);
+    this.pending = [...urgency.keys()].toSorted((a, b) => urgency.get(a)! - urgency.get(b)!);
     this.leaves = leaves;
   }
 
   private distance(node: PatchNode, eye: Vec3) {
     const c = node.center;
-    return Math.hypot(c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]);
+    const lift = 1 + node.height;
+    return Math.hypot(c[0] * lift - eye[0], c[1] * lift - eye[1], c[2] * lift - eye[2]);
   }
 
   markBuilt(nodes: PatchNode[]) {
