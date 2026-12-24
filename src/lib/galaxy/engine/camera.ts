@@ -1,5 +1,6 @@
 import {
   add,
+  angleDelta,
   basisFromForward,
   clamp,
   cross,
@@ -10,10 +11,19 @@ import {
   length,
   lerp,
   normalize,
+  quatConj,
+  quatDot,
+  quatFromTo,
+  quatFromView,
+  quatMul,
+  quatNeg,
+  quatSlerp,
+  quatView,
   scale,
   slerp,
   sub,
   type Basis,
+  type Quat,
   type Vec3,
 } from './math';
 
@@ -125,6 +135,10 @@ export class OrbitRig {
 
   set(values: Partial<OrbitRig['want']>, snap = false) {
     Object.assign(this.want, values);
+    // Drags wind the yaw up without limit: turn back the short way round.
+    if (!snap && values.yaw !== undefined) {
+      this.want.yaw = this.yaw + angleDelta(this.yaw, values.yaw);
+    }
     if (values.target) this.want.target = [...values.target];
     if (snap) {
       this.target = [...this.want.target];
@@ -147,7 +161,13 @@ export class OrbitRig {
 
   update(dt: number) {
     const k = dt <= 0 ? 1 : damp(7, dt);
-    if (this.follow) this.want.target = this.follow();
+    if (this.follow) {
+      // Ride along with the body rigidly: only a leftover offset is damped, so
+      // a planet never drifts ahead of its own orbit view.
+      const at = this.follow();
+      for (let i = 0; i < 3; i++) this.target[i] += at[i] - this.want.target[i];
+      this.want.target = [...at];
+    }
     this.yaw += (this.want.yaw - this.yaw) * k;
     this.pitch += (this.want.pitch - this.pitch) * k;
     this.distance = Math.exp(
@@ -205,6 +225,120 @@ export class OrbitRig {
   }
 }
 
+/** Something a flight must not pass through. */
+export interface Body {
+  position: Vec3;
+  radius: number;
+}
+
+/** A flight that would pass closer than this (in radii) goes round, this wide. */
+const TOO_CLOSE = 1.9;
+const FLIGHT_CLEARANCE = 2.7;
+
+/** Sideways offset of a flight at time t (0..1). */
+export type Detour = (t: number) => Vec3;
+
+export const noDetour: Detour = () => [0, 0, 0];
+
+/**
+ * Plan a way round everything a flight would pass through. `samples` follow
+ * the direct path at even times, each with the bodies where they will be by
+ * then. The whole plan is made before take-off, so the detour is one smooth
+ * curve in time: deciding frame by frame which side to pass on makes the
+ * camera jump whenever the path crosses right behind a body's centre.
+ */
+export function planDetour(
+  samples: readonly {
+    eye: Vec3;
+    bodies: readonly Body[];
+    /** Height above the ground ahead: a detour must be over before it is needed. */
+    room?: number;
+  }[],
+): Detour {
+  const bumps: { at: number; before: number; after: number; push: Vec3 }[] = [];
+  const last = samples.length - 1;
+  const detour: Detour = (t) => {
+    let out: Vec3 = [0, 0, 0];
+    for (const { at, before, after, push } of bumps) {
+      const x = t < at ? (at - t) / before : (t - at) / after;
+      if (x < 1) out = add(out, scale(push, (1 - x * x) ** 3));
+    }
+    return out;
+  };
+  // A second pass catches a moon the first detour ran into.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let j = 0; j < (samples[0]?.bodies.length ?? 0); j++) {
+      const relative = (i: number) =>
+        sub(add(samples[i].eye, detour(i / last)), samples[i].bodies[j].position);
+      const safe = samples[0].bodies[j].radius * FLIGHT_CLEARANCE;
+      // Look between the samples as well: far out, a fast flight can have a
+      // whole planet between two of them.
+      let nearest = 0;
+      let miss = Infinity;
+      let here: Vec3 = [0, 0, 0];
+      let step: Vec3 = [0, 0, 0];
+      let a = relative(0);
+      for (let i = 0; i < last; i++) {
+        const b = relative(i + 1);
+        const move = sub(b, a);
+        const u = clamp(-dot(a, move) / Math.max(dot(move, move), 1e-30), 0, 1);
+        const at = add(a, scale(move, u));
+        const d = length(at);
+        if (d < miss) {
+          miss = d;
+          nearest = i + u;
+          here = at;
+          step = move;
+        }
+        a = b;
+      }
+      // Whatever is close at either end belongs to the poses themselves.
+      if (miss >= (safe * TOO_CLOSE) / FLIGHT_CLEARANCE || nearest < 2 || nearest > last - 2)
+        continue;
+      const along = normalize(step);
+      const side = sub(here, scale(along, dot(here, along)));
+      // Dead ahead there is no side to prefer: go over the top.
+      const over = cross(cross(along, [0, 1, 0]), along);
+      const lean = normalize(
+        add(side, scale(length(over) > 1e-3 ? normalize(over) : [1, 0, 0], safe * 0.08)),
+      );
+      // Swing wide for as long as the body is anywhere near.
+      let first = Math.floor(nearest);
+      let end = Math.ceil(nearest);
+      while (first > 0 && length(relative(first)) < safe * 4) first--;
+      while (end < last && length(relative(end)) < safe * 4) end++;
+      const at = nearest / last;
+      const push = safe * 1.02 - miss;
+      let landed = end;
+      while (landed < last && (samples[landed].room ?? Infinity) > push * 2) landed++;
+      const time = Math.max(0.05, landed / last - at);
+      bumps.push({
+        at,
+        before: Math.min(at, clamp(at - first / last, 0.16, 0.4)),
+        after: Math.min(1 - at, time, clamp(end / last - at, 0.16, 0.4)),
+        push: scale(lean, push),
+      });
+    }
+  }
+  return detour;
+}
+
+/** Keep a free orbit camera outside every body (padded), easing off smoothly. */
+export function stayOutside(eye: Vec3, bodies: readonly Body[], padding = 1.7): Vec3 {
+  let out = eye;
+  for (const body of bodies) {
+    const safe = body.radius * padding;
+    const rel = sub(out, body.position);
+    const d = length(rel);
+    if (d >= safe * 1.4 || d < 1e-9) continue;
+    // From the centre out to 1.4·safe the distance maps smoothly to safe..1.4·safe.
+    const x = d / (safe * 1.4);
+    const mapped = safe * (1 + 0.4 * x * x * x);
+    out = add(body.position, scale(rel, Math.max(mapped, d) / d));
+  }
+  return out;
+}
+
 /**
  * A reversible flight between two poses around a focus point. The eye moves
  * on a logarithmic radial path (so huge changes of scale feel uniform), the
@@ -219,23 +353,25 @@ export function flightPose(
   settle = 0.42,
   /** When (0..1) the focus starts and finishes moving from focusFrom to focusTo. */
   focusSpan: [number, number] = [0, 0.7],
+  /** Added to the path at time t to go round whatever is in the way. */
+  detour: Vec3 = [0, 0, 0],
 ): Pose {
   if (t <= 0) return from;
   if (t >= 1) return to;
   const e = ease(t);
+  const a = sub(from.eye, focusFrom);
+  const b = sub(to.eye, focusTo);
+  const ra = Math.max(length(a), 1e-9);
+  const rb = Math.max(length(b), 1e-9);
   const k = ease((t - focusSpan[0]) / (focusSpan[1] - focusSpan[0]));
   const focus: Vec3 = [
     lerp(focusFrom[0], focusTo[0], k),
     lerp(focusFrom[1], focusTo[1], k),
     lerp(focusFrom[2], focusTo[2], k),
   ];
-  const a = sub(from.eye, focusFrom);
-  const b = sub(to.eye, focusTo);
-  const ra = Math.max(length(a), 1e-9);
-  const rb = Math.max(length(b), 1e-9);
   const dir = slerp(scale(a, 1 / ra), scale(b, 1 / rb), e);
   const radius = Math.exp(lerp(Math.log(ra), Math.log(rb), e));
-  const eye = add(focus, scale(dir, radius));
+  const eye = add(add(focus, scale(dir, radius)), detour);
   // The gaze turns toward the destination early, then eases into the final
   // framing, so the target never drifts out of view during the flight.
   const aim = normalize(sub(focus, eye));
@@ -245,6 +381,27 @@ export function flightPose(
   // Re-orthogonalise up against the blended forward.
   const right = normalize(cross(forward, up));
   return { eye, forward, up: cross(right, forward), fov: lerp(from.fov, to.fov, e) };
+}
+
+/**
+ * Turns a camera from its starting view toward something that keeps moving.
+ * `first` is where that lies when the turn begins: the way round is chosen
+ * there, once. Picking the shorter way every frame would flip it whenever the
+ * target passes straight behind the camera.
+ */
+export function gazeFrom(from: Pose, first: Vec3) {
+  const start = quatFromView(from.forward, from.up);
+  const turn = quatFromTo(from.forward, first, from.up);
+  const held = quatMul(turn, start);
+  const heldForward = quatView(held).forward;
+  /** The view after a share `weight` of the turn toward `dir`. */
+  return (dir: Vec3, weight: number): Quat => {
+    // Carried along with the target without any roll of its own.
+    const look = quatMul(quatFromTo(heldForward, dir, from.up), held);
+    let whole = quatMul(look, quatConj(start));
+    if (quatDot(whole, turn) < 0) whole = quatNeg(whole);
+    return quatSlerp(start, quatMul(whole, start), weight, false);
+  };
 }
 
 /** Pose looking from `eye` at `target` with a preferred world up. */

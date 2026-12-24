@@ -100,4 +100,37 @@ describe('PlanetLayer shadows', () => {
     // Too high above the ground for the cascades to cover anything.
     expect(shadowPasses(quality, [0, 1, 0], 0.2)).toBe(0);
   });
+
+  it('keep the far cascade for a few frames, tied to the ground it shows', () => {
+    const { backend, passes } = countingBackend();
+    const layer = new PlanetLayer(backend, quality);
+    const texture = backend.createTexture({ width: 1, height: 1, format: 'rgba32float' });
+    const meters = 6_000_000;
+    const centres: Vec3[] = [];
+    const frame = (i: number, sun: Vec3 = [0.6, 0.8, 0]) => {
+      const eye: Vec3 = [(i * 5) / meters, 1.0001, 0];
+      const data = new BlockData(PlanetBlock).vec('sun0', sun, 0);
+      layer.writeUniform(data, eye, meters);
+      layer.drawShadows(texture);
+      const at = (name: 'cascade1' | 'shadowX' | 'shadowY' | 'shadowZ') =>
+        Array.from(data.data.subarray(PlanetBlock.offsets[name], PlanetBlock.offsets[name] + 3));
+      const offset = at('cascade1');
+      // Where the map is centred on the planet, along each light axis.
+      centres.push(
+        (['shadowX', 'shadowY', 'shadowZ'] as const).map((axis, k) => {
+          const a = at(axis);
+          return offset[k] + a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2];
+        }) as Vec3,
+      );
+    };
+    for (let i = 0; i < 6; i++) frame(i);
+    expect(passes.filter((label) => label === 'shadow 0').length).toBe(6);
+    expect(passes.filter((label) => label === 'shadow 1').length).toBe(2);
+    for (const i of [1, 2]) {
+      for (let k = 0; k < 3; k++) expect(centres[i][k]).toBeCloseTo(centres[0][k], 6);
+    }
+    // A sun that moved on (time-lapse) needs a new map at once.
+    frame(6, [0.62, Math.sqrt(1 - 0.62 ** 2), 0]);
+    expect(passes.filter((label) => label === 'shadow 1').length).toBe(3);
+  });
 });

@@ -6,7 +6,9 @@ import PLANET from '../shaders/planet.wgsl?raw';
 import ATMOSPHERE from '../shaders/atmosphere.wgsl?raw';
 import SURFACE from '../shaders/surface.wgsl?raw';
 import SYSTEM from '../shaders/system.wgsl?raw';
+import SKY from '../shaders/sky.wgsl?raw';
 import GALAXY from '../shaders/galaxy.wgsl?raw';
+import BACKGROUND from '../shaders/background.wgsl?raw';
 import VOLUME from '../shaders/volume.wgsl?raw';
 import STARS from '../shaders/stars.wgsl?raw';
 import POST from '../shaders/post.wgsl?raw';
@@ -44,18 +46,81 @@ fn fs(fsIn: Varyings) -> FragOut {
   outputs: [{ format: 'rgba16float' }],
 });
 
-export const galaxySkyProgram = (): PipelineDesc => ({
+/** The gas of the deep sky, baked once into an octahedral map. */
+export const bakeSkyProgram = (): PipelineDesc => ({
+  label: 'sky bake',
+  code: `${COMMON}\n${SKY}
+${FULLSCREEN_VS}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  o.color0 = skyFieldAt(skyTexelDirection(floor(fsIn.position.xy), galaxy.atlas.x));
+  return o;
+}`,
+  uniforms: galaxyUniform,
+  varyings: [{ name: 'ndc', type: 'vec2f' }],
+  outputs: [{ format: 'rgba16float' }],
+});
+
+/** The galaxy's gas and dust, marched at a fraction of the frame's resolution. */
+export const galaxyVolumeProgram = (): PipelineDesc => ({
   label: 'galaxy volume',
   code: `${COMMON}\n${GALAXY}
 ${FULLSCREEN_VS}
 fn fs(fsIn: Varyings) -> FragOut {
   var o: FragOut;
   let rd: vec3f = cameraRay(fsIn.ndc, galaxy.forward.xyz, galaxy.right.xyz, galaxy.up.xyz, galaxy.eye.w, galaxy.viewport.w);
-  o.color0 = vec4f(renderGalaxy(galaxy.eye.xyz, rd, floor(fsIn.position.xy)), 1.0);
+  o.color0 = renderVolume(galaxy.eye.xyz, rd, floor(fsIn.position.xy));
   return o;
 }`,
   uniforms: galaxyUniform,
   textures: [{ name: 'volumeTex' }],
+  varyings: [{ name: 'ndc', type: 'vec2f' }],
+  outputs: [{ format: 'rgba16float' }],
+});
+
+/**
+ * Averages the march with itself two texels over, across and down. Together
+ * with the 2×2 filter of volumeAtScreen() that is one 4×4 box: it holds each
+ * of the sixteen offsets of rayOffset() once, so nothing of them is left.
+ */
+export const galaxySettleProgram = (): PipelineDesc => ({
+  label: 'galaxy settle',
+  code: `${COMMON}
+${FULLSCREEN_VS}
+// The two texels either side, both inside the picture and four steps apart
+// at most, which is the period of the pattern.
+fn beside(at: i32, size: i32) -> vec2i {
+  return vec2i(select(at - 1, min(at + 3, size - 1), at < 1), select(at + 1, max(at - 3, 0), at + 1 >= size));
+}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  let size: vec2i = vec2i(textureDimensions(marchTex));
+  let x: vec2i = beside(i32(fsIn.position.x), size.x);
+  let y: vec2i = beside(i32(fsIn.position.y), size.y);
+  o.color0 = (textureLoad(marchTex, vec2i(x.x, y.x), 0) + textureLoad(marchTex, vec2i(x.y, y.x), 0)
+    + textureLoad(marchTex, vec2i(x.x, y.y), 0) + textureLoad(marchTex, vec2i(x.y, y.y), 0)) * 0.25;
+  return o;
+}`,
+  uniforms: [],
+  textures: [{ name: 'marchTex' }],
+  varyings: [{ name: 'ndc', type: 'vec2f' }],
+  outputs: [{ format: 'rgba16float' }],
+});
+
+/** The sky behind everything, with the marched galaxy laid over it. */
+export const backgroundProgram = (): PipelineDesc => ({
+  label: 'background',
+  code: `${COMMON}\n${SKY}\n${GALAXY}\n${BACKGROUND}
+${FULLSCREEN_VS}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  let rd: vec3f = cameraRay(fsIn.ndc, galaxy.forward.xyz, galaxy.right.xyz, galaxy.up.xyz, galaxy.eye.w, galaxy.viewport.w);
+  o.color0 = vec4f(skyComposite(rd, ndcToUv(fsIn.ndc)), 1.0);
+  return o;
+}`,
+  uniforms: galaxyUniform,
+  // galaxy.wgsl reads volumeTex, which only the march itself uses.
+  textures: [{ name: 'volumeTex' }, { name: 'skyTex' }, { name: 'marchTex' }],
   varyings: [{ name: 'ndc', type: 'vec2f' }],
   outputs: [{ format: 'rgba16float' }],
 });
@@ -106,7 +171,9 @@ fn vs(vsIn: VertexIn) -> Varyings {
   // Stars of the system being entered make way for its real sun.
   let focusFade: f32 = 1.0 - galaxy.focus.w * (1.0 - smoothstep(0.0, 0.25, length(world - galaxy.focus.xyz)));
   let visibility: f32 = galaxy.atlas.z * focusFade;
-  if (s.w < 0.01 || visibility < 0.0001) {
+  // Off screen (or hidden): skip the dust march, the costly part.
+  let margin: vec2f = abs(s.xy) - vec2f(1.0) - s.z * 4.0 / galaxy.viewport.xy;
+  if (s.w < 0.01 || visibility < 0.0001 || max(margin.x, margin.y) > 0.0) {
     o.position = vec4f(2.0, 2.0, 2.0, 1.0);
     o.tint = vec4f(0.0);
     return o;
@@ -191,7 +258,7 @@ fn vs(vsIn: VertexIn) -> Varyings {
   let q: vec2f = starCorner(vsIn.vertexIndex);
   o.corner = q;
   // Turned with the deep sky, so both star fields stay one sky.
-  let dir: vec3f = worldFromSky(star.position);
+  let dir: vec3f = lensedStar(worldFromSky(star.position));
   let z: f32 = dot(dir, galaxy.forward.xyz);
   if (z < 0.01 || galaxy.atlas.w < 0.0001) {
     o.position = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -254,7 +321,7 @@ export const compositeProgram = (): PipelineDesc => ({
   code: `${COMMON}\n${POST}\n${FULLSCREEN_VS}
 fn fs(fsIn: Varyings) -> FragOut {
   var o: FragOut;
-  o.color0 = composite(ndcToUv(fsIn.ndc), floor(fsIn.position.xy));
+  o.color0 = composite(fsIn.ndc, ndcToUv(fsIn.ndc), floor(fsIn.position.xy));
   return o;
 }`,
   uniforms: postUniform,

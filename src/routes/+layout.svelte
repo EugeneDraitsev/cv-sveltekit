@@ -7,6 +7,7 @@
   import { SITE_DATA } from '#lib/constants.ts';
   import { importAgain } from '#lib/importAgain.ts';
   import { startInsights } from '#lib/insights.ts';
+  import { warmWorker } from '#lib/galaxy/spare.ts';
   import Footer from '#lib/components/Footer.svelte';
   import '../global.css';
 
@@ -107,6 +108,7 @@
   async function loadGalaxy() {
     if (galaxyLoadStarted || !galaxyAllowed) return;
     galaxyLoadStarted = true;
+    warmWorker();
     try {
       const { GalaxyHero: Hero } = await importAgain(
         () => import('#lib/galaxy/ui/lazy.ts'),
@@ -189,7 +191,7 @@
 
 <nav
   aria-label="Primary"
-  class="fixed top-0 z-10 w-full bg-linear-to-br from-background/30 to-indigo-900/20 backdrop-blur-[1px]"
+  class="fixed top-0 z-10 w-full bg-linear-to-br from-background/30 to-indigo-900/20"
 >
   <!-- 40px tall: the hero frames its scene below it (--galaxy-inset-top). -->
   <div class="mx-auto flex h-10 max-w-325 items-center px-6 text-identifier">

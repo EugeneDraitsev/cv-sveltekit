@@ -73,15 +73,19 @@ function matchParen(source: string, open: number) {
   throw new Error(`Unbalanced parenthesis at ${open}`);
 }
 
-/** Split a call's argument list on top-level commas. */
+/**
+ * Split a call's argument list on top-level commas. Angle brackets do not nest:
+ * type lists (`array<vec2f, 6>`) are translated before any call is, and what
+ * is left of `<` and `>` are comparisons.
+ */
 function splitArgs(inner: string) {
   const args: string[] = [];
   let depth = 0;
   let start = 0;
   for (let i = 0; i < inner.length; i++) {
     const c = inner[i];
-    if (c === '(' || c === '[' || c === '<') depth++;
-    else if (c === ')' || c === ']' || c === '>') depth--;
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
     else if (c === ',' && depth === 0) {
       args.push(inner.slice(start, i).trim());
       start = i + 1;

@@ -109,38 +109,41 @@ export class WebGpuBackend implements Backend {
     canvas: OffscreenCanvas | HTMLCanvasElement,
     onLost: (reason: string) => void,
   ): Promise<WebGpuBackend> {
-    if (!navigator.gpu) throw new Error('WebGPU is unavailable');
-    // TypeGPU owns the adapter and device; the renderer reaches the raw device
-    // only for pipeline and pass recording.
-    const root = await tgpu.init({ adapter: { powerPreference: 'high-performance' } });
-    const device = root.device;
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new Error('WebGPU is unavailable');
+    const device = await adapter.requestDevice();
+    // TypeGPU wraps the device for its typed buffers and shader templates; the
+    // renderer reaches the raw device only for pipeline and pass recording.
+    const root = tgpu.initFromDevice({ device });
     const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
     if (!context) {
       root.destroy();
+      device.destroy();
       throw new Error('Could not create a WebGPU canvas context');
     }
     // From here on the canvas is WebGPU's for good: any failure must tell the
     // caller, which needs a fresh canvas to fall back to WebGL2.
     try {
-      return await WebGpuBackend.finish(root, device, context, canvas, onLost);
+      return WebGpuBackend.finish(root, adapter, device, context, canvas, onLost);
     } catch (error) {
       root.destroy();
+      device.destroy();
       throw new CanvasClaimedError(error);
     }
   }
 
-  private static async finish(
+  private static finish(
     root: TgpuRoot,
+    adapter: GPUAdapter,
     device: GPUDevice,
     context: GPUCanvasContext,
     canvas: OffscreenCanvas | HTMLCanvasElement,
     onLost: (reason: string) => void,
-  ): Promise<WebGpuBackend> {
+  ): WebGpuBackend {
     let info = '';
     let software = false;
     try {
-      const adapter = await navigator.gpu.requestAdapter();
-      const ai = adapter?.info;
+      const ai = adapter.info;
       info = [ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' ');
       software = Boolean(
         (ai as GPUAdapterInfo & { isFallbackAdapter?: boolean })?.isFallbackAdapter ||
@@ -253,13 +256,6 @@ export class WebGpuBackend implements Backend {
   async createPipeline(desc: PipelineDesc): Promise<Pipeline> {
     const code = buildWgsl(desc);
     const module = this.device.createShaderModule({ label: desc.label, code });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length) {
-      throw new Error(
-        `${desc.label}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}\n${code}`,
-      );
-    }
     const { uniforms, textures, samplerBase } = bindingLayout(desc);
     const visibility = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
     const layout = this.device.createBindGroupLayout({
@@ -298,7 +294,9 @@ export class WebGpuBackend implements Backend {
         format: a.format as GPUVertexFormat,
       })),
     }));
-    const pipeline = await this.device.createRenderPipelineAsync({
+    // The driver starts on the pipeline at once; what the shader compiler has
+    // to say is only asked for when it fails.
+    const compiling = this.device.createRenderPipelineAsync({
       label: desc.label,
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vertexMain', buffers },
@@ -323,6 +321,14 @@ export class WebGpuBackend implements Backend {
             depthCompare: desc.depth.compare,
           }
         : undefined,
+    });
+    const pipeline = await compiling.catch(async (error: unknown) => {
+      const { messages } = await module.getCompilationInfo();
+      const errors = messages.filter((m) => m.type === 'error');
+      if (!errors.length) throw error;
+      throw new Error(
+        `${desc.label}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}\n${code}`,
+      );
     });
     const handle: WgpuPipeline = { id: newId(), desc, pipeline, layout, indexFormats: new Map() };
     return handle;
@@ -452,5 +458,6 @@ export class WebGpuBackend implements Backend {
       // The context may already be gone with the device.
     }
     this.root.destroy();
+    this.device.destroy();
   }
 }

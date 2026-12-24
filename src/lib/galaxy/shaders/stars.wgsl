@@ -116,14 +116,33 @@ fn dustOcclusion(star: vec3f, eye: vec3f) -> f32 {
   var depth: f32 = 0.0;
   for (var i: i32 = 0; i < 6; i = i + 1) {
     let p: vec3f = star + dir * (start + (f32(i) + 0.5) * stepLength);
-    depth = depth + sampleVolume(rotateY(p, -armTwist(p.xz, shape))).a * stepLength;
+    depth = depth + sampleSlice(rotateY(p, -armTwist(p.xz, shape))).a * stepLength;
   }
   return exp(-depth * galaxy.look.w);
 }
 
+// One triangle around the unit disk instead of a quad: half the vertices, and
+// vertices (each marches the dust) are what a few hundred thousand stars cost.
 fn starCorner(index: u32) -> vec2f {
-  var corners: array<vec2f, 6> = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+  var corners: array<vec2f, 3> = array<vec2f, 3>(vec2f(0.0, 2.0), vec2f(-1.7320508, -1.0), vec2f(1.7320508, -1.0));
   return corners[index];
+}
+
+// Where a black hole's gravity makes a background star appear (the inverse of
+// lensed() in background.wgsl).
+fn lensedStar(dir: vec3f) -> vec3f {
+  if (galaxy.lens.w <= 0.0) {
+    return dir;
+  }
+  let along: f32 = dot(dir, galaxy.lens.xyz);
+  let side: vec3f = dir - galaxy.lens.xyz * along;
+  let sine: f32 = length(side);
+  if (along <= 0.0 || sine < 0.00001) {
+    return dir;
+  }
+  let angle: f32 = atan2(sine, along);
+  let seen: f32 = (angle + sqrt(angle * angle + 4.0 * galaxy.lens.w * exp(-angle * 1.5))) * 0.5;
+  return galaxy.lens.xyz * cos(seen) + side / sine * sin(seen);
 }
 
 fn starProfile(q: vec2f) -> f32 {

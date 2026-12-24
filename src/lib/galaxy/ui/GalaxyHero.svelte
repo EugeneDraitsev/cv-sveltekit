@@ -4,10 +4,12 @@
   import { startGalaxy, type GalaxyHost } from '../host';
   import {
     DEFAULT_SETTINGS,
+    type CatalogEntry,
     type FromEngine,
     type HudInfo,
     type Instrument as InstrumentData,
     type Mode,
+    type PlanetLabel,
     type PlanetSummary,
     type Settings,
     type SystemSummary,
@@ -15,8 +17,9 @@
     type TouchFlight as TouchInput,
   } from '../engine/protocol';
   import Hud from './Hud.svelte';
-  import Dock from './Dock.svelte';
-  import Instrument from './Instrument.svelte';
+  import ControlBar from './ControlBar.svelte';
+  import PlanetTags from './PlanetTags.svelte';
+  import StarMap from './StarMap.svelte';
   import TouchFlight from './TouchFlight.svelte';
   import TunePanel from './TunePanel.svelte';
 
@@ -64,24 +67,23 @@
   let playing = $state(!matchMedia('(prefers-reduced-motion: reduce)').matches);
   let tuneOpen = $state(false);
   let settings = $state<Settings>({ ...DEFAULT_SETTINGS });
-  let showPlanets = $state(false);
-  let showSystems = $state(false);
-  let catalog = $state<{ name: string; subtitle: string }[] | null>(null);
-  let systemsPanel = $state<HTMLDivElement>();
-
-  // Keyboard users land in the list as soon as it opens.
+  let mapOpen = $state(false);
+  let catalog = $state<CatalogEntry[] | null>(null);
+  // Names of the planets in view, where the engine wants them.
+  let labels = $state.raw<PlanetLabel[]>([]);
+  // The flight keys, shown on the first landing until one of them is used.
+  let keysShown = $state(false);
+  let keysLearned = false;
   $effect(() => {
-    if (showSystems && catalog && systemsPanel) {
-      systemsPanel.querySelector('button')?.focus({ preventScroll: true });
-    }
+    if (mode !== 'planet' || travelling || touch || keysLearned) return;
+    keysLearned = true;
+    keysShown = true;
   });
   const touchQuery = matchMedia('(hover: none) and (pointer: coarse)');
   let touch = $state(touchQuery.matches);
   // The visitor is working the scene (pointer or focus inside it): drags and
   // wheel steer the camera instead of scrolling the page.
   let engaged = $state(false);
-
-  const onDark = $derived(mode !== 'galaxy');
 
   function send(message: ToEngine) {
     host?.send(message);
@@ -118,6 +120,9 @@
       case 'catalog':
         catalog = message.systems;
         break;
+      case 'labels':
+        labels = message.labels;
+        break;
       case 'hud':
         hud = message.hud;
         break;
@@ -131,10 +136,9 @@
         (window as unknown as { galaxyFps?: object }).galaxyFps = message;
         break;
       case 'state':
-        if (message.mode !== mode) {
+        if (message.mode !== mode || message.travelling) {
           tuneOpen = false;
-          showPlanets = false;
-          showSystems = false;
+          mapOpen = false;
         }
         mode = message.mode;
         travelling = message.travelling;
@@ -213,9 +217,8 @@
       closeTune();
       return;
     }
-    if (event.code === 'Escape' && showSystems) {
-      showSystems = false;
-      root?.querySelector<HTMLElement>('[aria-label="Star systems"][aria-expanded]')?.focus();
+    if (event.code === 'Escape' && mapOpen) {
+      closeMap();
       return;
     }
     if (!engaged && !expanded) return;
@@ -230,6 +233,12 @@
     }
     if (event.code === 'Space' && target?.closest('button, a[href], summary, [role="button"]'))
       return;
+    // Under way, the obvious keys speed things up.
+    if (travelling && (event.code === 'Space' || event.code === 'Enter')) {
+      event.preventDefault();
+      hurry();
+      return;
+    }
     const flying = mode === 'planet' && FLIGHT_KEYS.has(event.code);
     if (!flying && event.code !== 'Escape') return;
     if (flying) event.preventDefault();
@@ -237,7 +246,10 @@
       expanded = false;
       return;
     }
-    if (flying) held.add(event.code);
+    if (flying) {
+      held.add(event.code);
+      keysShown = false;
+    }
     send({ type: 'key', phase, code: event.code, shift: event.shiftKey });
   }
 
@@ -268,6 +280,31 @@
     root?.querySelector<HTMLElement>('button[aria-label="Galaxy settings"]')?.focus();
   }
 
+  function toggleMap() {
+    tuneOpen = false;
+    mapOpen = !mapOpen;
+    if (mapOpen && !catalog) send({ type: 'catalog' });
+  }
+
+  /** Close the star map and hand focus back to its dock button. */
+  function closeMap() {
+    mapOpen = false;
+    root?.querySelector<HTMLElement>('button[aria-label="Star map"]')?.focus();
+  }
+
+  function go(target: 'galaxy' | 'system' | 'planet', index = 0) {
+    mapOpen = false;
+    send({ type: 'goto', target, index });
+  }
+
+  const hurry = () => send({ type: 'command', action: 'hurry' });
+
+  /** Fill the window with the scene, or hand the page back. */
+  function toggleExpanded() {
+    expanded = !expanded;
+    if (expanded) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function updateSettings(patch: Partial<Settings>) {
     settings = { ...settings, ...patch };
     send({ type: 'settings', settings: patch });
@@ -289,7 +326,7 @@
     host.send({ type: 'visibility', visible: intersecting && !document.hidden });
     host.send({ type: 'playing', playing });
     host.send({ type: 'settings', settings: { ...settings } });
-    if (showSystems && !catalog) host.send({ type: 'catalog' });
+    if (mapOpen && !catalog) host.send({ type: 'catalog' });
   }
 
   function launch(renderer: 'auto' | 'webgl') {
@@ -471,105 +508,19 @@
 
   <Hud {hud} onActivate={() => send({ type: 'command', action: 'activateHover' })} />
 
-  {#if mode !== 'galaxy' && system}
-    <nav class="crumbs" class:dim={travelling} aria-label="Where you are">
-      <button
-        type="button"
-        class="nav-back"
-        aria-label={mode === 'planet' ? 'Back to orbit' : 'Back to the galaxy'}
-        title={mode === 'planet' ? 'Back to orbit' : 'Back to the galaxy'}
-        onclick={() => send({ type: 'command', action: 'back' })}
-        disabled={travelling}
-      >
-        <Icon icon="mdi:arrow-left" width="18" height="18" />
-      </button>
-      <div class="trail">
-        <span class="path">
-          Galaxy<span class="sep" aria-hidden="true">/</span>{#if planet}{system.name}<span
-              class="sep"
-              aria-hidden="true">/</span
-            >{/if}
-        </span>
-        <span class="here">
-          <b>{planet?.name ?? system.name}</b>
-          <small>
-            {planet
-              ? `${planet.label}${planet.biomes ? ` · ${planet.biomes} biomes` : ''}`
-              : system.subtitle}
-          </small>
-        </span>
-      </div>
-      {#if mode === 'system' && !travelling}
-        <button
-          type="button"
-          class="nav-action"
-          aria-expanded={showPlanets}
-          onclick={() => (showPlanets = !showPlanets)}
-        >
-          <Icon icon="mdi:orbit" width="16" height="16" />
-          <span>Planets</span>
-        </button>
-      {/if}
-      {#if mode === 'planet' && !touch}
-        <button
-          type="button"
-          class="help"
-          aria-label="Flight controls: WASD fly, drag to look, Space or E up, C or Q down, Shift boost, wheel speed, F walk, T time-lapse, Escape to orbit"
-        >
-          <Icon icon="mdi:help-circle-outline" width="18" height="18" />
-          <span class="tip">
-            WASD fly · drag to look · Space/E up · C/Q down · Shift boost · wheel speed · F walk · T
-            time-lapse · Esc orbit
-          </span>
-        </button>
-      {/if}
-    </nav>
+  {#if mode === 'system' && !travelling && system}
+    <PlanetTags {labels} {system} onGo={(index) => go('planet', index)} />
   {/if}
 
-  {#if showPlanets && system && mode === 'system'}
-    <ul class="planet-list" aria-label="Planets of {system.name}">
-      {#each system.planets as p, i (p.name)}
-        <li>
-          <button
-            type="button"
-            onclick={() => {
-              showPlanets = false;
-              send({ type: 'goto', target: 'planet', index: i });
-            }}
-          >
-            <b>{p.name}</b><span>{p.label}</span>
-          </button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-
-  {#if showSystems && mode === 'galaxy' && !travelling}
-    <div bind:this={systemsPanel} class="systems-panel" role="dialog" aria-label="Star systems">
-      {#if catalog}
-        <ul class="planet-list systems" aria-label="Star systems">
-          {#each catalog as s, i (i)}
-            <li>
-              <button
-                type="button"
-                onclick={() => {
-                  showSystems = false;
-                  send({ type: 'goto', target: 'system', index: i });
-                }}
-              >
-                <b>{s.name}</b><span>{s.subtitle}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="systems-loading">Charting the galaxy…</p>
-      {/if}
-    </div>
-  {/if}
-
-  {#if mode === 'planet' && !travelling && instrument}
-    <Instrument data={instrument} />
+  {#if mapOpen && !travelling}
+    <StarMap
+      systems={catalog}
+      system={mode === 'galaxy' ? null : system}
+      planet={planet?.index ?? null}
+      {touch}
+      onGo={go}
+      onClose={closeMap}
+    />
   {/if}
 
   {#if mode === 'planet' && touch && !travelling}
@@ -579,41 +530,40 @@
     />
   {/if}
 
-  <!-- The flight itself shows where it goes: only screen readers hear it.
-       The live region stays mounted so each new label is announced. -->
+  <!-- Mounted all along, so each new flight is announced. -->
   <p class="sr-only" role="status">{travelling ? travelLabel : ''}</p>
 
   {#if tuneOpen && mode === 'galaxy'}
     <TunePanel {settings} onChange={updateSettings} onClose={closeTune} />
   {/if}
 
-  <Dock
+  <ControlBar
     {mode}
+    {system}
+    {planet}
+    {instrument}
+    busy={travelling}
+    destination={travelLabel}
     {expanded}
     {playing}
     {tuneOpen}
-    busy={travelling}
-    walking={instrument?.walking ?? false}
-    canWalk={!planet?.giant}
-    timeLapse={instrument?.timeLapse ?? false}
-    {onDark}
-    onExpand={() => (expanded = !expanded)}
+    mapOpen={mapOpen && !travelling}
+    keysShown={keysShown && mode === 'planet'}
+    onBack={() => send({ type: 'command', action: 'back' })}
+    onExpand={toggleExpanded}
     onPlay={() => (playing = !playing)}
     onTune={() => {
-      showSystems = false;
+      mapOpen = false;
       tuneOpen = !tuneOpen;
     }}
-    systemsOpen={showSystems}
-    onSystems={() => {
-      tuneOpen = false;
-      showSystems = !showSystems;
-      if (showSystems && !catalog) send({ type: 'catalog' });
-    }}
+    onMap={toggleMap}
+    onHurry={hurry}
     onWalk={() => {
       send({ type: 'key', phase: 'down', code: 'KeyF', shift: false });
       send({ type: 'key', phase: 'up', code: 'KeyF', shift: false });
     }}
     onTimeLapse={() => send({ type: 'command', action: 'timeLapse' })}
+    onKeysSeen={() => (keysShown = false)}
   />
 
   {#if failed}
@@ -630,15 +580,30 @@
     --frame-shift: calc(var(--galaxy-inset-bottom) - var(--galaxy-inset-top));
     --frame-top: min(0px, calc(-1 * var(--frame-shift)));
     --frame-height: calc(100% + max(var(--frame-shift), calc(-1 * var(--frame-shift))));
+    /* Dark glass for everything that floats over space. No backdrop blur: it
+       would be redone for every frame of the scene behind it. */
+    --glass-solid: rgb(14 16 27 / 0.94);
+    --glass-edge: rgb(233 236 246 / 0.13);
+    --glass-ink: #e9ecf6;
+    --glass-accent: #ffd9a0;
+    --overlay-top: 3.4rem;
+    --dock-bottom: calc(var(--galaxy-inset-bottom) + 0.6rem);
+    /* The control bar lines up with the content below (900px, 1rem inside). */
+    --bar-inset: max(1rem, calc(50% - 434px));
     position: relative;
     z-index: 0;
     height: var(--galaxy-height);
     overflow: hidden;
     background: var(--color-base-100);
-    transition: height 220ms ease;
+    transition: height 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
+  /* The whole window: the page's content starts below it instead of on it. */
   .galaxy-app.expanded {
+    --frame-shift: 0px;
+    --dock-bottom: 1rem;
+    --bar-inset: 1rem;
     height: 100dvh;
+    margin-bottom: var(--galaxy-inset-bottom);
   }
   .galaxy-canvas {
     position: absolute;
@@ -663,232 +628,6 @@
   .galaxy-app[data-travelling='true'] .galaxy-canvas {
     pointer-events: none;
   }
-  /* One glass bar: back, where you are, and what you can do here. */
-  .crumbs {
-    --nav-ink: #e9ecf6;
-    --nav-accent: #ffd9a0;
-    --nav-edge: rgb(233 236 246 / 0.14);
-    position: absolute;
-    top: 3.4rem;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 6;
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    max-width: calc(100% - 2rem);
-    padding: 0.3rem;
-    border-radius: 999px;
-    border: 1px solid var(--nav-edge);
-    background: rgb(10 12 20 / 0.58);
-    backdrop-filter: blur(16px) saturate(150%);
-    box-shadow:
-      0 12px 34px rgb(0 0 0 / 0.32),
-      inset 0 1px 0 rgb(255 255 255 / 0.07);
-    color: var(--nav-ink);
-    transition: opacity 200ms ease;
-  }
-  .crumbs.dim {
-    opacity: 0.6;
-  }
-  .nav-back,
-  .nav-action,
-  .help {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-    flex-shrink: 0;
-    height: 2.5rem;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    transition:
-      background-color 150ms ease,
-      color 150ms ease;
-  }
-  .nav-back,
-  .help {
-    width: 2.5rem;
-  }
-  .nav-back {
-    background: rgb(255 255 255 / 0.07);
-  }
-  .nav-action {
-    padding-inline: 0.85rem;
-    font-size: 0.78rem;
-    letter-spacing: 0.04em;
-    border: 1px solid var(--nav-edge);
-  }
-  .nav-back:hover:not(:disabled),
-  .nav-action:hover,
-  .nav-action[aria-expanded='true'],
-  .help:hover {
-    background: rgb(255 255 255 / 0.12);
-    color: var(--nav-accent);
-  }
-  .nav-back:focus-visible,
-  .nav-action:focus-visible,
-  .help:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--nav-accent) 70%, transparent);
-    outline-offset: 2px;
-  }
-  .nav-back:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-  .trail {
-    display: flex;
-    align-items: baseline;
-    gap: 0.6rem;
-    min-width: 0;
-    padding-inline: 0.55rem 0.7rem;
-    white-space: nowrap;
-  }
-  .path {
-    font-size: 0.68rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: rgb(233 236 246 / 0.5);
-  }
-  .sep {
-    margin-inline: 0.45rem;
-    color: rgb(233 236 246 / 0.28);
-  }
-  .here {
-    display: flex;
-    align-items: baseline;
-    gap: 0.55rem;
-    min-width: 0;
-  }
-  .here b {
-    font-size: 0.92rem;
-    font-weight: 650;
-    letter-spacing: 0.06em;
-    color: var(--nav-accent);
-  }
-  .here small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 0.72rem;
-    color: rgb(233 236 246 / 0.62);
-  }
-  .help {
-    position: relative;
-    color: rgb(233 236 246 / 0.75);
-    cursor: help;
-  }
-  .tip {
-    position: absolute;
-    top: calc(100% + 0.6rem);
-    right: -0.3rem;
-    width: max-content;
-    max-width: min(30rem, calc(100vw - 2rem));
-    padding: 0.5rem 0.85rem;
-    border-radius: 0.7rem;
-    border: 1px solid var(--nav-edge);
-    background: rgb(10 12 20 / 0.86);
-    backdrop-filter: blur(12px);
-    color: var(--nav-ink);
-    font-size: 0.72rem;
-    line-height: 1.5;
-    white-space: normal;
-    text-align: left;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 140ms ease;
-  }
-  .help:hover .tip,
-  .help:focus-visible .tip {
-    opacity: 1;
-    visibility: visible;
-  }
-  .planet-list {
-    position: absolute;
-    top: 7rem;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 6;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
-    gap: 0.3rem;
-    width: min(40rem, calc(100% - 2rem));
-    margin: 0;
-    padding: 0.4rem;
-    border-radius: 1rem;
-    border: 1px solid rgb(233 236 246 / 0.14);
-    background: rgb(10 12 20 / 0.62);
-    backdrop-filter: blur(16px) saturate(150%);
-    box-shadow: 0 12px 34px rgb(0 0 0 / 0.32);
-    list-style: none;
-  }
-  .planet-list button {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    width: 100%;
-    min-height: 44px;
-    padding: 0.4rem 0.7rem;
-    border: 0;
-    border-radius: 0.65rem;
-    background: transparent;
-    color: #e9ecf6;
-    font: inherit;
-    font-size: 0.72rem;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color 150ms ease;
-  }
-  .planet-list button:hover,
-  .planet-list button:focus-visible {
-    background: rgb(255 255 255 / 0.09);
-    outline: none;
-  }
-  .planet-list b {
-    color: #ffd9a0;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-  }
-  .planet-list span {
-    color: rgb(233 236 246 / 0.62);
-  }
-  .systems-panel {
-    position: absolute;
-    top: 3.6rem;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 6;
-    width: min(40rem, calc(100% - 2rem));
-    /* Ends above the dock (5.4rem from the bottom, 2.6rem tall). */
-    max-height: calc(100% - 12.8rem);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 0.4rem;
-    border-radius: 1rem;
-    border: 1px solid rgb(233 236 246 / 0.14);
-    background: rgb(10 12 20 / 0.66);
-    backdrop-filter: blur(16px) saturate(150%);
-    box-shadow: 0 12px 34px rgb(0 0 0 / 0.32);
-    scrollbar-width: thin;
-  }
-  .systems-panel .planet-list {
-    position: static;
-    transform: none;
-    width: 100%;
-    padding: 0;
-    border: 0;
-    background: none;
-    box-shadow: none;
-    backdrop-filter: none;
-  }
-  .systems-loading {
-    margin: 0.6rem 0.8rem;
-    color: rgb(233 236 246 / 0.7);
-    font-size: 0.75rem;
-  }
   .galaxy-error {
     position: absolute;
     inset: auto 0 45% 0;
@@ -897,63 +636,10 @@
     color: var(--color-identifier);
     font-size: 0.8rem;
   }
-  /* Narrow screens: where you are becomes a small chip in the top-left
-     corner (the dock takes the bottom-right one), leaving the scene the
-     middle of the frame. */
   @media (max-width: 900px) {
-    .crumbs {
-      top: 3rem;
-      left: 0.75rem;
-      transform: none;
-      gap: 0.1rem;
-      max-width: calc(100% - 1.5rem);
-      padding: 0.2rem;
-    }
-    .nav-back,
-    .nav-action,
-    .help {
-      height: 2.25rem;
-    }
-    .nav-back,
-    .help {
-      width: 2.25rem;
-    }
-    .nav-action {
-      width: 2.25rem;
-      padding: 0;
-    }
-    .nav-action span,
-    .path {
-      display: none;
-    }
-    .trail {
-      padding-inline: 0.45rem 0.6rem;
-    }
-    .here {
-      flex-direction: column;
-      gap: 0;
-      line-height: 1.2;
-    }
-    .here b {
-      font-size: 0.8rem;
-    }
-    .here small {
-      font-size: 0.64rem;
-    }
-    /* The chip hugs the left edge: open the tip from there. */
-    .help {
-      position: static;
-    }
-    .tip {
-      left: 0;
-      right: auto;
-      top: calc(100% + 0.5rem);
-    }
-    .planet-list {
-      top: 6.3rem;
-      left: 0.75rem;
-      transform: none;
-      width: min(40rem, calc(100% - 1.5rem));
+    .galaxy-app {
+      --overlay-top: 3rem;
+      --bar-inset: 0.75rem;
     }
   }
 </style>

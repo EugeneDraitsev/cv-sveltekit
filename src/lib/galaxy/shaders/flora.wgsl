@@ -5,7 +5,7 @@
 // and the `pl` / `fl` uniform blocks.
 
 fn isStone(kind: i32) -> bool {
-  return kind == 12 || kind == 13 || kind == 17 || kind == 22 || kind == 20;
+  return kind == 12 || kind == 13 || kind == 17 || kind == 22 || kind == 20 || (kind >= 30 && kind <= 32) || kind == 34;
 }
 
 // Density, scale range and tint of `kind` mixed over the local biomes.
@@ -20,13 +20,14 @@ fn floraMix(row: i32, planet: Planet, climate: vec2f, kind: i32, grassLayer: boo
   result.density = 0.0;
   result.scale = vec2f(1.0);
   result.tint = vec3f(0.3, 0.5, 0.2);
+  let nearest: f32 = nearestBiome(row, planet, climate);
   var total: f32 = 0.0;
   var best: f32 = 0.0;
   for (var b: i32 = 0; b < 8; b = b + 1) {
     if (b >= planet.biomeCount) {
       break;
     }
-    let w: f32 = biomeWeight(climate, biomeTexel(row, b, 0).xy);
+    let w: f32 = biomeWeight(climate, biomeTexel(row, b, 0).xy, nearest);
     total = total + w;
     if (grassLayer) {
       let info: vec4f = biomeTexel(row, b, 1);
@@ -50,7 +51,7 @@ fn floraMix(row: i32, planet: Planet, climate: vec2f, kind: i32, grassLayer: boo
       }
     }
   }
-  result.density = result.density / max(total, 0.000001);
+  result.density = result.density / total;
   return result;
 }
 

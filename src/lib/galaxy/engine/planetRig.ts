@@ -1,4 +1,4 @@
-import type { Pose } from './camera';
+import { gazeFrom, type Pose } from './camera';
 import {
   add,
   clamp,
@@ -10,6 +10,7 @@ import {
   lerp,
   normalize,
   perpendicular,
+  quatConj,
   quatFromView,
   quatSlerp,
   quatView,
@@ -18,9 +19,12 @@ import {
   quatFromTo,
   quatMul,
   quatNeg,
+  quatRotate,
   scale,
   slerp,
+  smoothstep,
   sub,
+  type Quat,
   type Vec3,
 } from './math';
 import type { PlanetData } from '../world/system';
@@ -47,11 +51,23 @@ export const emptyInput = (): FlightInput => ({
   jump: false,
 });
 
+/** Eye heights above the ground, in metres. */
+const WALK_EYE = 1.7;
+const FLY_EYE = 2.2;
+/** How far ahead of a flying camera the terrain is felt, in seconds. */
+const FEELERS = [0.1, 0.2, 0.32, 0.45, 0.62, 0.8, 1, 1.3];
+/** Slopes (rise over run) a walker slows down on, and cannot climb. */
+const STEEP = [0.9, 1.7] as const;
+/** Field of view at rest, and what full boost adds to it. */
+const FOV = 62;
+const BOOST_FOV = 7;
+
 /**
  * Free camera on a planet, in its body frame (radius = 1). Flying is a
- * damped drone whose speed scales with height above ground; walking adds
- * gravity, jumps and a fixed eye height. The ground comes from the same
- * terrain function the GPU draws (world/terrain.ts).
+ * damped drone whose speed scales with height above ground and which rises
+ * ahead of the terrain in its way; walking adds gravity, jumps and a fixed
+ * eye height. The ground comes from the same terrain function the GPU draws
+ * (world/terrain.ts).
  */
 export class PlanetRig {
   position: Vec3 = [0, 1.001, 0];
@@ -67,6 +83,11 @@ export class PlanetRig {
   readonly params: TerrainParams;
   readonly meters: number;
   private lookVelocity = [0, 0];
+  /**
+   * The eye's offset from the body, in radii: steps and bumps move the body
+   * at once and the eye catches up over a few frames.
+   */
+  private lift = 0;
 
   constructor(readonly planet: PlanetData) {
     this.params = terrainParams(planet);
@@ -89,9 +110,15 @@ export class PlanetRig {
     return normalize(this.position);
   }
 
+  /** Index of the biome underfoot. */
+  biomeIndex() {
+    const n = this.up;
+    return biomeAt(this.params, n[0], n[1], n[2]).index;
+  }
+
   biomeName() {
     const n = this.up;
-    const { index } = biomeAt(this.params, n[0], n[1], n[2]);
+    const index = this.biomeIndex();
     const h = terrainHeight(this.params, n[0], n[1], n[2]);
     if (h < 0 && this.planet.water !== 'none') {
       return {
@@ -124,57 +151,111 @@ export class PlanetRig {
 
     const right = normalize(cross(this.heading, up));
     const altitude = Math.max(this.altitude, 0);
-    let target: Vec3;
-    if (this.walking) {
-      const speed = (input.boost ? 14 : 6) / this.meters;
-      target = add(scale(this.heading, input.forward * speed), scale(right, input.strafe * speed));
-      const vertical = dot(this.velocity, up);
-      const horizontal = sub(this.velocity, scale(up, vertical));
-      const blended = add(
-        horizontal,
-        scale(sub(target, horizontal), damp(this.grounded ? 10 : 1.5, dt)),
-      );
-      let vy = vertical - (9.8 / this.meters) * dt;
-      if (input.jump && this.grounded) vy = 5.2 / this.meters;
-      this.velocity = add(blended, scale(up, vy));
-    } else {
-      // Faster the higher you are; boost for crossing continents.
-      const base =
-        clamp(10 + Math.sqrt(altitude) * 4 + altitude * 0.04, 8, 3000) *
-        (input.boost ? 4 : 1) *
-        this.speedLevel;
-      const speed = base / this.meters;
-      const forward = add(
-        scale(this.heading, Math.cos(this.pitch)),
-        scale(up, Math.sin(this.pitch)),
-      );
-      target = add(
-        add(scale(forward, input.forward * speed), scale(right, input.strafe * speed)),
-        scale(up, input.vertical * speed),
-      );
-      this.velocity = add(this.velocity, scale(sub(target, this.velocity), damp(3.2, dt)));
-      const bank = -input.strafe * 0.07 - yaw * 4;
-      this.roll += (clamp(bank, -0.35, 0.35) - this.roll) * damp(4, dt);
-    }
-    if (this.walking) this.roll += (0 - this.roll) * damp(6, dt);
+    if (this.walking) this.walk(input, up, right, altitude, dt);
+    else this.fly(input, up, right, altitude, yaw, dt);
     this.position = add(this.position, scale(this.velocity, dt));
-    this.collide();
+    const speed = length(this.velocity) * this.meters;
+    const boosting = input.boost && !this.walking ? smoothstep(20, 160, speed) : 0;
+    this.fov += (FOV + BOOST_FOV * boosting - this.fov) * damp(2.5, dt);
+    this.lift -= this.lift * damp(this.walking ? 11 : 6, dt);
+    this.collide(dt);
+  }
+
+  private walk(input: FlightInput, up: Vec3, right: Vec3, altitude: number, dt: number) {
+    let speed = (input.boost ? 14 : 6) / this.meters;
+    let wish = add(scale(this.heading, input.forward), scale(right, input.strafe));
+    const effort = Math.min(length(wish), 1);
+    if (effort > 1e-3) {
+      wish = normalize(wish);
+      // Steep ground slows a climb and a cliff stops it.
+      const reach = 1.6 / this.meters;
+      const ahead = this.ground(normalize(add(this.up, scale(wish, reach))));
+      const rise = (ahead - this.ground(this.up)) / reach;
+      speed *= effort * (1 - smoothstep(STEEP[0], STEEP[1], rise));
+    }
+    const target = scale(wish, effort > 1e-3 ? speed : 0);
+    const vertical = dot(this.velocity, up);
+    const horizontal = sub(this.velocity, scale(up, vertical));
+    const blended = add(
+      horizontal,
+      scale(sub(target, horizontal), damp(this.grounded ? 10 : 1.5, dt)),
+    );
+    // Dropped from high up, the fall is quick but always ends in a soft
+    // landing: its speed limit shrinks with the height left.
+    const pull = 9.8 * (1 + altitude / 20);
+    const limit = -(6 + altitude * 1.1);
+    let vy = Math.max(vertical * this.meters - pull * dt, limit) / this.meters;
+    if (input.jump && this.grounded) vy = 5.2 / this.meters;
+    this.velocity = add(blended, scale(up, vy));
+    this.roll += (0 - this.roll) * damp(6, dt);
+  }
+
+  private fly(
+    input: FlightInput,
+    up: Vec3,
+    right: Vec3,
+    altitude: number,
+    yaw: number,
+    dt: number,
+  ) {
+    // Faster the higher you are; boost for crossing continents.
+    const base =
+      clamp(10 + Math.sqrt(altitude) * 4 + altitude * 0.04, 8, 3000) *
+      (input.boost ? 4 : 1) *
+      this.speedLevel;
+    const speed = base / this.meters;
+    const forward = add(scale(this.heading, Math.cos(this.pitch)), scale(up, Math.sin(this.pitch)));
+    const target = add(
+      add(scale(forward, input.forward * speed), scale(right, input.strafe * speed)),
+      scale(up, input.vertical * speed),
+    );
+    this.velocity = add(this.velocity, scale(sub(target, this.velocity), damp(3.2, dt)));
+    this.rideTerrain(up, dt);
+    const bank = -input.strafe * 0.07 - yaw * 4;
+    this.roll += (clamp(bank, -0.35, 0.35) - this.roll) * damp(4, dt);
+  }
+
+  /**
+   * Feel for the ground ahead and start climbing before it arrives, so a low
+   * pass flows over ridges and cliffs instead of bouncing off them.
+   */
+  private rideTerrain(up: Vec3, dt: number) {
+    const vertical = dot(this.velocity, up);
+    const level = sub(this.velocity, scale(up, vertical));
+    const pace = length(level) * this.meters;
+    if (pace < 2 && vertical >= 0) return;
+    const r = length(this.position);
+    // Faster passes keep a little more air under the camera.
+    const clearance = (FLY_EYE + Math.min(pace * 0.05, 8)) / this.meters;
+    let climb = -Infinity;
+    for (const seconds of FEELERS) {
+      const n = normalize(add(this.position, scale(level, seconds)));
+      climb = Math.max(climb, (1 + this.ground(n) + clearance - r) / seconds);
+    }
+    if (vertical < climb) {
+      this.velocity = add(this.velocity, scale(up, (climb - vertical) * damp(9, dt)));
+    }
   }
 
   /** Keep the eye above ground; walking glues the feet to it. */
-  collide() {
+  collide(dt = 1 / 60) {
     const r = length(this.position);
     const n = scale(this.position, 1 / r);
-    const ground = this.ground(n);
-    const eye = (this.walking ? 1.7 : 2.2) / this.meters;
-    const floor = 1 + ground + eye;
+    const eye = (this.walking ? WALK_EYE : FLY_EYE) / this.meters;
+    const floor = 1 + this.ground(n) + eye;
+    const vertical = dot(this.velocity, n);
+    const wasGrounded = this.grounded;
     this.grounded = false;
-    if (r < floor) {
+    // Going downhill the feet follow the ground instead of hopping down it.
+    const pace = length(sub(this.velocity, scale(n, vertical)));
+    const step = 0.25 / this.meters + pace * dt * 1.8;
+    const follows = this.walking && wasGrounded && vertical <= 0 && r - floor < step;
+    if (r < floor || follows) {
       this.position = scale(n, floor);
-      const vertical = dot(this.velocity, n);
-      if (vertical < 0) this.velocity = sub(this.velocity, scale(n, vertical));
-      this.grounded = true;
-    } else if (this.walking && r < floor + 0.15 / this.meters) {
+      // The eye takes the step over a few frames (but never below the ground).
+      const room = (eye - 0.6 / this.meters) * 0.9;
+      this.lift = clamp(this.lift + (r - floor), -room, room * 2);
+      if (vertical < 0 || follows) this.velocity = sub(this.velocity, scale(n, vertical));
       this.grounded = true;
     }
   }
@@ -189,7 +270,7 @@ export class PlanetRig {
     const c = Math.cos(this.roll);
     const s = Math.sin(this.roll);
     return {
-      eye: [...this.position],
+      eye: add(this.position, scale(up, this.lift)),
       forward,
       up: normalize(add(scale(camUp, c), scale(right, s))),
       fov: this.fov,
@@ -206,6 +287,8 @@ export class PlanetRig {
     this.pitch = Math.asin(clamp(dot(f, up), -1, 1));
     this.roll = 0;
     this.velocity = [0, 0, 0];
+    this.lift = 0;
+    this.lookVelocity = [0, 0];
     this.fov = pose.fov;
   }
 }
@@ -319,7 +402,7 @@ function viewHeading(
     const facing = dot(d, toSun);
     // Facing where the incoming camera's screen-up points means the landing
     // needs little roll.
-    const aligned = prefer ? dot(d, prefer) * 0.8 : 0;
+    const aligned = prefer ? dot(d, prefer) * 1.3 : 0;
     const view =
       drama * 4 -
       Math.max(0, blocked) * 12 -
@@ -334,6 +417,12 @@ function viewHeading(
   return heading;
 }
 
+/** Turning directions fixed at the start of a landing; see planetFlightPose. */
+export interface FlightMemo {
+  first?: Vec3;
+  turn?: Quat;
+}
+
 /**
  * A landing path between two body-frame poses. Altitude moves in log space
  * (so 30 000 km and 30 m feel alike), the ground track turns early while
@@ -346,6 +435,14 @@ export function planetFlightPose(
   to: Pose,
   t: number,
   groundAt: (n: Vec3) => number,
+  /** Added to the path at time t to go round whatever is in the way. */
+  detour: Vec3 = [0, 0, 0],
+  /**
+   * Remembers which way the view turns for one flight. `from` may turn a
+   * little while the flight runs (it is fixed in space, the planet spins), and
+   * picking the way afresh each frame could then flip it.
+   */
+  memo: FlightMemo = {},
 ): Pose {
   if (t <= 0) return from;
   if (t >= 1) return to;
@@ -357,9 +454,13 @@ export function planetFlightPose(
   const altB = Math.max(rb - 1, 1e-7);
   const start = quatFromView(from.forward, from.up);
   const final = quatFromView(to.forward, to.up);
+  // Where the site first lies, as the camera sees it.
+  memo.first ??= quatRotate(quatConj(start), normalize(sub(db, from.eye)));
+  const gaze = gazeFrom(from, quatRotate(start, memo.first));
+  // A planet behind the camera takes longer to turn to than one ahead.
+  const swing = lerp(0.32, 0.56, landingSwing(from, db));
 
-  /** Eye position and the early view (start turned toward the site) at time s. */
-  const sample = (s: number) => {
+  const pathAt = (s: number) => {
     const alt = Math.exp(lerp(Math.log(altA), Math.log(altB), ease(s)));
     // A glide slope: the ground still to cover shrinks with the altitude, so
     // the gaze toward the site holds a steady angle instead of whipping round.
@@ -367,28 +468,49 @@ export function planetFlightPose(
     const dir = slerp(db, da, remaining);
     const ground = groundAt(dir);
     const radius = Math.max(1 + alt, 1 + ground + (alt - Math.max(altB, 0)) * 0.02 + 6e-6);
-    const eye = scale(dir, radius);
+    return { eye: scale(dir, radius), ground };
+  };
+
+  /** Eye position and the early view (start turned toward the site) at time s. */
+  const sample = (s: number) => {
+    const { eye: straight, ground } = pathAt(s);
+    // A detour is for open space: close to the planet it folds away in step
+    // with the altitude, or it would sweep the camera across the ground.
+    const room = (length(straight) - 1) / Math.max(length(detour), 1e-9);
+    const eye = add(straight, scale(detour, smoothstep(0, 1, room)));
     const site = scale(db, 1 + Math.max(ground, 0));
-    // Look at the landing site by turning the starting orientation along the
-    // shortest arc (parallel transport): the roll changes only as much as the
-    // gaze does, with no screen-up hint that could swing round.
-    const look = quatMul(quatFromTo(from.forward, sub(site, eye), from.up), start);
-    return { eye, early: quatSlerp(start, look, ease(s / 0.35)) };
+    return { eye, early: gaze(sub(site, eye), ease(s / swing)) };
   };
 
   const { eye, early } = sample(t);
   // Settle onto the arrival view. The turning direction is fixed once, from
   // where the camera is when settling begins: re-picking the shorter way every
   // frame flips it the moment the remaining turn passes 180°.
-  const settle = ease((t - 0.55) / 0.45);
+  const settle = ease((t - 0.5) / 0.5);
   let view = early;
   if (settle > 0) {
-    const reference = sample(0.55).early;
-    const target = quatDot(reference, final) < 0 ? quatNeg(final) : final;
-    view = quatSlerp(early, target, settle, false);
+    const reference = sample(0.5).early;
+    // The turn still to make, as one rotation; q and −q are the same view but
+    // opposite ways round.
+    let turn = quatMul(final, quatConj(reference));
+    if (quatDot(turn, memo.turn ?? [0, 0, 0, 1]) < 0) turn = quatNeg(turn);
+    memo.turn = turn;
+    view = quatSlerp(early, quatMul(turn, reference), settle, false);
   }
   const { forward, up } = quatView(view);
   return { eye, forward, up, fov: lerp(from.fov, to.fov, ease(t)) };
+}
+
+/** How far the camera has to turn to face its landing site, as a share of a half-turn. */
+export function landingSwing(from: Pose, site: Vec3) {
+  const toward = normalize(sub(site, from.eye));
+  return Math.acos(clamp(dot(from.forward, toward), -1, 1)) / Math.PI;
+}
+
+/** Screen-up of a camera at `from` once it has turned to look at the planet. */
+export function approachUp(from: Pose): Vec3 {
+  const start = quatFromView(from.forward, from.up);
+  return quatView(quatMul(quatFromTo(from.forward, scale(from.eye, -1), from.up), start)).up;
 }
 
 /**

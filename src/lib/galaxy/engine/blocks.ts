@@ -28,9 +28,19 @@ export const GalaxyBlock = uniformBlock('GalaxyParams', {
   /**
    * x: render pixels per CSS pixel (1 at DPR 1, about 1.5 on a phone). Star
    * footprints and energies are set in CSS pixels, so a star looks the same
-   * on every screen density; yzw unused.
+   * on every screen density, how far the system overview has turned from its
+   * usual side, brightness of the deep sky's stars and of its gas.
    */
   screen: 'vec4',
+  /**
+   * The nebula of the star system in view: broad gas colour and its strength,
+   * second gas colour and the turn of the field, filament colour and cover.
+   */
+  nebulaA: 'vec4',
+  nebulaB: 'vec4',
+  nebulaC: 'vec4',
+  /** A black hole's direction from the eye, w: its squared Einstein angle (0: none). */
+  lens: 'vec4',
 });
 
 /** A star system around the eye: every position is relative to the camera. */
@@ -46,12 +56,18 @@ export const SystemBlock = uniformBlock('SystemParams', {
   counts: 'vec4',
   /** planet drawn as a mesh instead (-1: none), unused, orbit-line alpha, selected planet. */
   options: 'vec4',
+  /**
+   * Glare of each star (x, y): 1 in space; from the ground it fades once the
+   * star has set. z: brightness of the disks, turned down under an open sky.
+   */
+  glare: 'vec4',
   /** System origin relative to the eye. */
   origin: 'vec4',
   stars: ['vec4', 2],
+  /** w: kind (0 star, 1 black hole, 2 pulsar). */
   starColor: ['vec4', 2],
   planets: ['vec4', 8],
-  /** data row, orbit radius, cloud drift, unused. */
+  /** data row, orbit radius, cloud drift, aurora strength. */
   planetInfo: ['vec4', 8],
   axisX: ['vec4', 8],
   axisY: ['vec4', 8],
@@ -60,6 +76,15 @@ export const SystemBlock = uniformBlock('SystemParams', {
   moonInfo: ['vec4', 16],
   rings: ['vec4', 8],
   ringNormal: ['vec4', 8],
+  /** Asteroid belt: inner and outer radius, cell count round it, turn (radians). */
+  belt: 'vec4',
+  /** Belt colour, w: opacity (0: no belt). */
+  beltColor: 'vec4',
+  /** Comet head relative to the eye, w: its size (0: none). */
+  comet: 'vec4',
+  /** Directions of the ion and dust tails, w: their lengths. */
+  cometIon: 'vec4',
+  cometDust: 'vec4',
 });
 
 /** The planet the camera is on (body frame, planet radius = 1). */
@@ -98,8 +123,20 @@ export const PlanetBlock = uniformBlock('PlanetParams', {
   /**
    * x: weight of the surface renderer against the orbital sphere drawn
    * beneath it (0..1), for a cross-fade between the two in flight.
+   * y: how far trees are drawn, in metres.
    */
   handoff: 'vec4',
+  /** Aurora: colour and strength. */
+  aurora: 'vec4',
+  /** What drifts in the air: kind (0 none, 1 snow, 2 rain, 3 embers, 4 spores, 5 dust), amount, eye offset wrap (m), unused. */
+  weather: 'vec4',
+  weatherColor: 'vec4',
+  /** The eye in metres along the local east, up and north axes, wrapped for the weather's grid. */
+  weatherEye: 'vec4',
+  weatherEast: 'vec4',
+  weatherNorth: 'vec4',
+  /** The eye's velocity (metres a second) along the same axes, and its speed. */
+  weatherFlow: 'vec4',
 });
 
 /** Which shadow cascade a depth-only draw renders. */
@@ -107,30 +144,35 @@ export const CascadeBlock = uniformBlock('CascadeParams', {
   cascade: 'vec4',
 });
 
-/** Flora placement grids around the camera (one entry per layer). */
-export const FLORA_LAYERS = 10;
-export const FloraBlock = uniformBlock('FloraParams', {
-  /** atlas x, atlas y, grid size, flora kind (-1: grass). */
-  layerA: ['vec4', FLORA_LAYERS],
-  /** grid origin cell (u, v), cells per face edge, cube face. */
-  layerB: ['vec4', FLORA_LAYERS],
-  /** origin cell centre direction, |F| of its cube point. */
-  layerC: ['vec4', FLORA_LAYERS],
-  /** origin centre minus eye (body frame, radii), fade radius (radii). */
-  layerD: ['vec4', FLORA_LAYERS],
-  /** layer count, metres per radius, height octaves, placement atlas size. */
+/** Chunks of plants placed in one pass at most. */
+export const FLORA_JOBS = 64;
+/** Chunks of plants in one draw at most. */
+export const FLORA_CHUNKS = 128;
+
+/** Chunks to lay out in the placement atlas. */
+export const FloraPlaceBlock = uniformBlock('FloraPlaceParams', {
+  /** first texel of the tile (x, y), flora kind (-1: grass), unused. */
+  tile: ['vec4', FLORA_JOBS],
+  /** first cell (u, v), cells per face edge, cube face. */
+  cell: ['vec4', FLORA_JOBS],
+  /** direction of the chunk's middle, |F| of its cube point. */
+  origin: ['vec4', FLORA_JOBS],
+  /** atlas size, metres per radius, height octaves, cells along a chunk. */
   params: 'vec4',
 });
 
-/** Per-draw selector of the flora layer. */
+/** The plants of one kind that a frame shows; its draws share it. */
 export const FloraDrawBlock = uniformBlock('FloraDraw', {
+  /** flora kind (-1: grass), reach (radii), metres per radius, atlas size in tiles. */
   layer: 'vec4',
+  /** middle of the chunk minus eye (radii), 2 × tile + how grown up (0..1). */
+  chunks: ['vec4', FLORA_CHUNKS],
 });
 
 export const PostBlock = uniformBlock('PostParams', {
   /** HDR target width, height, time, unused. */
   viewport: 'vec4',
-  /** exposure, bloom strength, unused, unused. */
+  /** exposure, bloom strength, edge smoothing (0..1), unused. */
   look: 'vec4',
   /** page colour space's black is lifted to (sRGB), vignette strength. */
   paper: 'vec4',

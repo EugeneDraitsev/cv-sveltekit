@@ -71,6 +71,9 @@ export interface PatchNode {
   error: number;
   /** Mean terrain height over the node, in radii (0 until measured). */
   height: number;
+  /** Bounding sphere of the ground it carries: centre and radius. */
+  middle: Vec3;
+  bound: number;
   lastUsed: number;
 }
 
@@ -87,13 +90,16 @@ export interface QuadtreeOptions {
   errorTolerance?: number;
 }
 
-/** Mean height and geometric error of a node, in planet radii; see PlanetLayer. */
+/**
+ * Geometric error, mean height and span of heights (highest less lowest) of a
+ * node, in planet radii; see PlanetLayer.
+ */
 export type ErrorMeasure = (
   face: number,
   level: number,
   x: number,
   y: number,
-) => { error: number; height: number };
+) => { error: number; height: number; span: number };
 
 const nodeKey = (face: number, level: number, x: number, y: number) =>
   ((face * 32 + level) * 2 ** 22 + x) * 2 ** 22 + y;
@@ -144,8 +150,10 @@ export class Quadtree {
       const angle = Math.acos(
         Math.min(1, center[0] * corner[0] + center[1] * corner[1] + center[2] * corner[2]),
       );
-      const { error, height } =
-        this.measure && level >= 4 ? this.measure(face, level, x, y) : { error: 0, height: 0 };
+      const { error, height, span } =
+        this.measure && level >= 4
+          ? this.measure(face, level, x, y)
+          : { error: 0, height: 0, span: this.maxRelief };
       node = {
         key,
         face,
@@ -159,6 +167,10 @@ export class Quadtree {
         lastUsed: 0,
         error,
         height,
+        middle: [center[0] * (1 + height), center[1] * (1 + height), center[2] * (1 + height)],
+        // The span comes from a handful of samples: half as much again, plus
+        // the node's own size, holds everything between them.
+        bound: angle * 2.1 + span * 1.5,
       };
       this.nodes.set(key, node);
     }
@@ -271,17 +283,20 @@ export class Quadtree {
         .slice(0, Math.floor(this.errorBudget / 4))
         .map((c) => c.key),
     );
-    // Deduplicate and build the nearest first.
-    const seen = new Set<number>();
-    this.pending = pending
-      .filter((n) => (seen.has(n.key) ? false : (seen.add(n.key), true)))
-      .toSorted((a, b) => a.level - b.level || this.distance(a, eye) - this.distance(b, eye));
+    // Deduplicate, and build first what is largest on screen: in a fast flight
+    // the ground right ahead must not wait for refined ridges on the horizon.
+    const urgency = new Map<PatchNode, number>();
+    for (const n of pending)
+      if (!urgency.has(n))
+        urgency.set(n, n.level < 3 ? n.level - 3 : this.distance(n, eye) / n.angle);
+    this.pending = [...urgency.keys()].toSorted((a, b) => urgency.get(a)! - urgency.get(b)!);
     this.leaves = leaves;
   }
 
   private distance(node: PatchNode, eye: Vec3) {
     const c = node.center;
-    return Math.hypot(c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]);
+    const lift = 1 + node.height;
+    return Math.hypot(c[0] * lift - eye[0], c[1] * lift - eye[1], c[2] * lift - eye[2]);
   }
 
   markBuilt(nodes: PatchNode[]) {

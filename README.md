@@ -9,16 +9,27 @@ the header is a 3D galaxy you can fly into.
 
 Click a marked star and the camera flies into its star system. Click a planet there and you
 land on it, then fly or walk over terrain streamed in around you. One continuous camera path
-links all three levels — no loading screens, no cuts. Every system, planet, biome and moon
-comes from a fixed seed, so everyone gets the same galaxy; there is just a lot of it:
-160 systems, 14 planet archetypes and about 40 biomes, from pine taiga and blossom valleys to
-painted mesas, red rock canyons, lava fields, ice spire forests and airless crater highlands.
+links all three levels — no loading screens, no cuts — and the star map takes you from any
+planet to any other system in one go. Every system, planet, biome and moon comes from a fixed
+seed, so everyone gets the same galaxy; there is just a lot of it: 160 systems, 19 planet
+archetypes and 57 biomes, from pine taiga, bamboo groves and karst pillars to floating isles,
+prismatic springs, bismuth steps and airless crater highlands. Watch for comets, auroras, meteors
+and, when it rains, rainbows.
 
-![A star system with orbits and planets](docs/system.webp)
+The stars are dealt out much as in the real Milky Way: most are small and red, hot blue giants
+are rare and stay in the arms they were born in, the core and the halo are old, and the middle
+is a black hole. A dozen systems lie in a nebula, where something lights one: young stars, a
+white dwarf that shed its shell, the wreck a supernova left round its pulsar.
 
-![Landing in a snowy pine taiga](docs/planet.webp)
+![A blue supergiant in the emission nebula it lights](docs/system.webp)
 
-![Painted mesas, lava fields, red rock canyons and an airless crater highland](docs/worlds.webp)
+![A jump from one star to another through the galaxy between them, and the black hole in the middle](docs/travel.webp)
+
+![Floating isles on a luminous world](docs/planet.webp)
+
+![Nine biomes: crimson woods, karst pillars, alpine highlands, bismuth steps, prismatic springs, a jellyfish forest, emerald terraces, dragon trees and ember plates](docs/worlds.webp)
+
+![One sunset in time-lapse: gold, red, violet, then stars and an aurora](docs/dusk.webp)
 
 ## Controls
 
@@ -27,18 +38,22 @@ painted mesas, red rock canyons, lava fields, ice spire forests and airless crat
 | Orbit the view      | drag                          | drag                         |
 | Zoom                | wheel (after a click)         | pinch                        |
 | Enter a star system | click a marked star           | tap the star, then its label |
-| Land on a planet    | click it, or the Planets list | tap it, then its label       |
+| Land on a planet    | click it or its name          | tap its name                 |
+| Go anywhere         | Star map                      | Star map                     |
+| Speed up a flight   | `Space` or Faster             | Faster                       |
 | Look around         | drag                          | drag                         |
 | Fly                 | `WASD` / arrows               | joystick                     |
 | Climb / descend     | `Space` or `E` / `C` or `Q`   | ⬆ / ⬇ buttons                |
 | Boost               | `Shift`; the wheel sets speed | ⚡ button                    |
-| Walk on the ground  | `F`                           | Walk in the dock             |
-| Time-lapse          | `T`                           | Time-lapse in the dock       |
-| Go back             | `Esc` or the top button       | top button                   |
+| Walk on the ground  | `F`                           | Walk                         |
+| Time-lapse          | `T`                           | Time-lapse                   |
+| Go back             | `Esc` or the arrow            | arrow                        |
 
-The dock under the hero has Expand (full screen height) and Pause, plus Tune in galaxy view:
-exposure, glow, nebulae, dust lanes, disk thickness, rotation speed and a quality preset. On
-a planet, a small instrument shows the biome, height above ground, speed and local solar time.
+One row of controls sits at the foot of the hero: on the left where you are, with the way back
+(on a planet also its biome and local solar time), on the right a few icons. The star map is a
+searchable list of every system and of the planets around you, with a Surprise me button. Expand
+fills the window, Pause stops the scene, and Tune, in galaxy view, sets exposure, glow, nebulae,
+dust lanes, disk thickness, rotation speed and a quality preset.
 With reduced motion requested, the galaxy starts paused and flights shrink to a quick fade.
 
 ## How it works
@@ -52,7 +67,7 @@ so both backends share every shader line.
 
 **It runs off the main thread.** The page hands its canvas to a module worker with
 `transferControlToOffscreen()`; parsing TypeGPU, compiling shaders, generating systems and
-drawing frames all happen there. The page only loads a 7 KB (gzip) UI chunk once it is idle
+drawing frames all happen there. The page only loads an 11 KB (gzip) UI chunk once it is idle
 after `load`, so the galaxy appears on its own — no Explore button — without costing the
 first paint anything. Browsers without OffscreenCanvas run the engine in-page instead.
 
@@ -67,8 +82,8 @@ into a height/climate atlas; flights between levels are log-radial or log-altitu
 TypeScript ([world/terrain.ts](src/lib/galaxy/world/terrain.ts)) for the camera, landing
 sites and LOD decisions. Both use the same integer-hashed noise, so they agree to a metre on
 the GPU; unit tests cover the CPU side and every shader is checked to build for both
-backends. Climate picks the biome mix; ten relief styles (plains, mountains, dunes, mesas,
-canyons, craters, spires, volcanoes…) give each biome its shape.
+backends. Climate picks the biome mix; sixteen relief styles (plains, mountains, dunes, mesas,
+canyons, craters, spires, volcanoes, karst, terraces…) give each biome its shape.
 
 **Detail where it is visible.** Patches split by distance and by geometric error (estimated
 from the CPU twin), so far ridges still get vertices; each level carries only the noise
@@ -79,12 +94,19 @@ liquids are shaded as water, ice, lava or acid.
 **Light and air.** Single-scattering Rayleigh and Mie atmospheres (Chapman approximation, no
 lookup tables), a drifting cloud deck that shades the ground, two-cascade sun shadows,
 binary stars, moonlight and starlight at night, and exposure that adapts from noon to
-midnight. Time-lapse runs a full day in about ten seconds.
+midnight. Sunsets take their colours from the air they cross, and the twilight arch lingers after
+them. Time-lapse gives every planet a day of about 15 seconds and slows down for dusk and dawn.
+
+**Weather.** What drifts through the air — snow, rain, embers, spores, dust, petals, fireflies —
+follows the biome underfoot. The particles live in a box that wraps around the camera, so a few
+thousand of them fill the world.
 
 **Plants are placed on the GPU.** A placement pass decides, for every cell of a grid around
-the camera, whether one of 26 procedural plant and rock meshes grows there, using the same
+the camera, whether one of 37 procedural plant and rock meshes grows there, using the same
 biome mix as the ground; groves, thickets and clearings come from a low-frequency field.
-Instanced draws add wind, translucent leaves, night glow and shadows.
+Chunks are placed once, ahead of the camera, so nothing pops up in flight; a CPU twin of the rule
+lists and culls the plants to draw. Instanced draws add wind, translucent leaves, night glow and
+shadows.
 
 ## Performance
 
@@ -96,8 +118,9 @@ the galaxy loading automatically:
 | Mobile  | 100         | 100           | 100            | 100 | 1.0 s | 1.2 s | 0 ms | 0   |
 | Desktop | 100         | 100           | 100            | 100 | 0.3 s | 0.3 s | 0 ms | 0   |
 
-The renderer's ~150 KB (gzip) of worker code is fetched after `load` and never touches the
-main thread, which is why it does not show up in blocking time. Frames run at 60 fps while you
+The renderer's ~167 KB (gzip) of worker code is fetched after `load` and never touches the
+main thread, which is why it does not show up in blocking time. Only the shaders of the galaxy
+itself compile before the first frame; star systems and planets follow behind it. Frames run at 60 fps while you
 interact, fly or stand on a planet; an idle galaxy drops to 30 fps and an idle system to 45.
 Nothing renders while paused, off screen or in a hidden tab, and the render scale drops when
 frames run long. See [the performance notes](docs/performance.md).

@@ -1,4 +1,102 @@
-# Performance — TypeGPU renderer, October 7, 2026
+# Performance — nothing late, nothing flickering, December 23, 2026
+
+Three complaints from the preview: noise in the view of a star system, white pixels flashing over
+some planets, and plants and hills that turned up late in flight.
+
+| WebGL2 in software                                        | Before    | After    |
+| --------------------------------------------------------- | --------- | -------- |
+| Flicker of a still system view, mean change per frame     | 4.41      | 0.003    |
+| Pixels that flash for one frame, worst biome found        | 115       | 15       |
+| Terrain patches missing near the camera, fast flight, p90 | 36–47     | 0        |
+| Distance at which trees appear                            | 260 m     | 640 m    |
+| Vertices of the plants in view, jungle                    | 11.8 M    | 1.7 M    |
+| Plants of one frame, jungle / meadow                      | 361 / 162 | 170 / 18 |
+
+Flashes were counted in flight at 25 m, at 625×360: all 57 biomes now, six of them before. A flash is
+a pixel brighter than everything within three pixels of it, one frame earlier and one frame later. The last row is in
+milliseconds.
+
+- **Noise per frame is gone.** The core of the galaxy is lit analytically, the dither of the volume
+  stands still, and a second pass settles what the ray march leaves behind.
+- **White pixels** came from powers of slightly negative numbers (NaN, which bloom spread),
+  specks of snow and pollen that jumped metres between two frames, and leaves thinner than a pixel.
+  Specks are now smeared along their path and fade with speed; small plants end where they would
+  get smaller than a pixel.
+- **Distant planets take four samples a pixel.** A planet of thirty pixels packs whole biomes into
+  each of them and used to sparkle as it turned.
+- **Plants are placed once, ahead of the camera.** Chunks of 16×16 cells are placed when they come
+  near, and kept. The CPU twin of the placement rule lists the cells that can hold a plant (checked:
+  0 of 105,000 placed plants missing from the lists), culls each plant and picks one of two meshes. It
+  costs about a millisecond a frame in fast flight and stops after 2.5.
+- **Terrain loads what is largest on screen first**, not the coarsest level first.
+
+---
+
+# Performance — faster start, December 23, 2026
+
+The wait for the galaxy was mostly the wait for its shaders.
+
+| Cold start, WebGPU on SwiftShader                    | Before  | After   |
+| ---------------------------------------------------- | ------- | ------- |
+| Page open to first frame, localhost                  | 2276 ms | 357 ms  |
+| Galaxy visible over a shaped link (40 ms, 20 Mbit/s) | 2.9 s   | 0.9 s   |
+| Shaders of the first frame, from device to ready     | 2094 ms | 166 ms  |
+| All 18 pipelines, one after another                  | 7249 ms | 2044 ms |
+
+Medians of three runs (the last row: a single pass) with a fresh profile and no shader cache.
+SwiftShader compiles on the CPU, so read these as proportions; a real driver has not been timed.
+
+- **Noise is called once, not dozens of times.** Shader compilers paste a function in at every
+  call. Sixteen relief styles with their own calls to the same noise turned the placement of plants
+  into some 180,000 tokens. The styles now gather their ingredients first, in loops with
+  a single call each, and combine them afterwards: 14,500 tokens, 3.2 s to 0.22 s. The same goes for
+  clouds, gas giants, seas and the ground. The rewrite was compared with the old functions on 4096
+  points per style and differed by 4e-7 at most.
+- **Then the relief itself changed.** Biome weights are now relative and cellular features fade out at
+  the borders of their cells: most planets used to have sheer walls where one biome cut into another.
+- **Only what is on screen compiles first.** Star systems compile behind the first frame of the
+  galaxy, then planets. A flight that outruns them slows to a drift until they are ready.
+- **Fewer round trips.** The worker starts downloading together with the interface instead of after
+  it, the WebGPU backend is part of it, the adapter is requested once, and pipelines no longer wait
+  for the compiler's messages unless they fail.
+
+Lighthouse 12.8.2 over plain HTTP/1.1 `vite preview` stays at 100 / 100 / 100 / 100 (mobile FCP
+1.4 s, LCP 1.5 s, TBT 0 ms, CLS 0; desktop 0.4 s, 0.5 s, 0 ms, 0).
+
+---
+
+# Performance — cheaper frames, December 23, 2026
+
+The nebulae, biomes and weather of this release had to pay for themselves.
+
+| Frame (relative cost, WebGL2 in software, 945×572, high) | Before  | After  |
+| -------------------------------------------------------- | ------- | ------ |
+| Galaxy                                                   | 1745 ms | 820 ms |
+| Star system                                              | 1060 ms | 227 ms |
+
+These are medians of five frames on SwiftShader, which runs the same shaders on the CPU: good for
+comparing fill cost, not a frame rate. Planet frames measure the same as before there (about
+1.6–2 s), because software rendering is bound by filling pixels; what changed is the geometry.
+
+- **The volume march runs at half resolution** in its own pass and is composited under the stars.
+  The gas of the deep sky is baked into a map once, at start-up, and only tinted afterwards.
+- **Terrain patches are culled by their own bounds.** Each patch used to be padded by the tallest
+  relief on the planet, so near the ground hardly anything was culled. Its height range is now
+  measured with it (sampled on the CPU twin; checked on 2,160 random patches without a miss): of
+  about 590 patches round the camera some 290 are drawn, and about 190 in the near shadow cascade.
+- **The far shadow cascade lives for three frames**, or until the sun or the camera has moved.
+- **Plants are placed only when their grid moves** to another cell, not every frame.
+- **No backdrop blur over the scene.** The browser had to redo it for every frame behind it.
+- **Shaders ship without comments and indentation**, which takes 12 KB (gzip) off the worker. With
+  about half as many biomes again it is 167 KB, WebGPU backend included (155 KB before).
+
+Lighthouse 12.8.2 over plain HTTP/1.1 `vite preview`: 100 / 100 / 100 / 100 on both presets
+(mobile FCP 1.4 s, LCP 1.5 s, TBT 10 ms, CLS 0; desktop 0.4 s, 0.5 s, 0 ms, 0). None of this was
+measured on a real GPU or phone; do that before raising any budget.
+
+---
+
+# TypeGPU renderer — October 7, 2026
 
 The hero no longer waits for a click. The Three.js / Threlte scenes were replaced by a
 TypeGPU engine that runs in a worker, so the galaxy can start on its own after `load`
@@ -54,16 +152,18 @@ numbers are a little worse, as before; compare like with like.
   a 150 km planet. Patches split by distance from the actual ground (not sea level) and, from
   the slots left over, by geometric error estimated from the CPU terrain twin.
 - **Plants.** A placement pass writes positions for up to ten plant layers and a grass layer
-  into a 256² atlas each frame; instanced draws read it, so the CPU never touches instances.
+  into an atlas, chunk by chunk, once per chunk; instanced draws read it. The CPU only lists the
+  cells to draw, plant by plant, with a full mesh close by and a coarse one beyond 18 heights.
 - **Shadows.** Two cascades (150 m and 2.6 km), texel-snapped; casters are culled by their
   light-space footprint and the caster list reuses one buffer.
 
 ## Validation
 
-- `bun run test:unit` (42 tests): system generation limits and determinism, noise and terrain
-  continuity, landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
+- `bun run test:unit` (119 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
+  meshes and chunks, the census of the galaxy, system generation limits and determinism, noise and terrain
+  continuity (no tears), landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
   GLSL build of every pipeline.
-- `bun run test:e2e` (7 tests): routes, titles and landmarks, and the galaxy mounting on its
+- `bun run test:e2e` (9 tests): routes, titles and landmarks, and the galaxy mounting on its
   own after load without page errors.
 - GPU/CPU terrain parity was checked by reading the patch atlas back and comparing it with
   the CPU twin: near the camera they agree within a few metres.
@@ -73,8 +173,8 @@ numbers are a little worse, as before; compare like with like.
 ## Known limits
 
 - Neighbouring terrain patches of different levels carry different noise octaves; where
-  they disagree by tens of metres, the crack-hiding skirt can show as a short wall. Stitching
-  or geomorphing would remove it.
+  they disagree by tens of metres, the crack-hiding skirt can show as a short wall, shaded like the
+  edge it hangs from. Stitching or geomorphing would remove it.
 - Touch emulation on a desktop GPU says nothing about phone frame rates. Profile a mid-range
   Android phone and an iPhone in flight, on landing and after a few minutes of thermal load
   before raising budgets.

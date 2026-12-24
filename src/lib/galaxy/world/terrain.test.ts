@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { chooseLandingSite } from '../engine/planetRig';
 import { dot, length, normalize, type Vec3 } from '../engine/math';
-import { cellular, fbm, gnoise } from './noise';
+import { cellularEdge, fbm, gnoise } from './noise';
 import { generateSystem, type PlanetData } from './system';
 import { biomeAt, terrainHeight, terrainParams } from './terrain';
 
@@ -26,8 +26,9 @@ describe('noise', () => {
       expect(Math.abs(n)).toBeLessThanOrEqual(1);
       expect(Math.abs(gnoise(p[0] + 1e-4, p[1], p[2]) - n)).toBeLessThan(1e-3);
       expect(Number.isFinite(fbm(...p, 6))).toBe(true);
-      const [f1, id] = cellular(...p);
+      const [f1, edge, id] = cellularEdge(...p);
       expect(f1).toBeGreaterThanOrEqual(0);
+      expect(edge).toBeGreaterThanOrEqual(0);
       expect(id).toBeGreaterThanOrEqual(0);
       expect(id).toBeLessThanOrEqual(1);
     }
@@ -50,6 +51,29 @@ describe('terrain', () => {
         expect(biomeAt(params, ...d).index).toBeLessThan(planet.biomes.length);
       }
     }
+  });
+
+  it('has no tears: steep walls, but never a jump', () => {
+    const torn: string[] = [];
+    for (const planet of ROCKY.slice(0, 40)) {
+      const params = terrainParams(planet);
+      const at = (a: number) =>
+        terrainHeight(params, Math.cos(a), Math.sin(a) * 0.8, Math.sin(a) * 0.6, 6) * planet.meters;
+      const step = 0.012;
+      for (let i = 0; i < 260; i++) {
+        let from = i * step;
+        let to = from + step;
+        if (Math.abs(at(to) - at(from)) < 100) continue;
+        // Close in on the steepest half until two metres are left of it.
+        while ((to - from) * planet.meters > 2) {
+          const mid = (from + to) / 2;
+          if (Math.abs(at(mid) - at(from)) > Math.abs(at(to) - at(mid))) to = mid;
+          else from = mid;
+        }
+        if (Math.abs(at(to) - at(from)) > 40) torn.push(planet.name);
+      }
+    }
+    expect(torn).toEqual([]);
   });
 
   it('gives each world real relief', () => {

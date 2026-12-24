@@ -6,6 +6,7 @@ import PLANET from '../shaders/planet.wgsl?raw';
 import ATMOSPHERE from '../shaders/atmosphere.wgsl?raw';
 import SURFACE from '../shaders/surface.wgsl?raw';
 import TERRAIN from '../shaders/terrain.wgsl?raw';
+import WEATHER from '../shaders/weather.wgsl?raw';
 
 const LIB = `${COMMON}\n${NOISE}\n${PLANET}\n${ATMOSPHERE}\n${SURFACE}\n${TERRAIN}`;
 const planetUniform = [{ name: 'pl', block: PlanetBlock }];
@@ -52,9 +53,7 @@ fn fs(fsIn: Varyings) -> FragOut {
   let n: vec3f = cubeDir(i32(fsIn.job0.z), u, v);
   let row: i32 = i32(fsIn.job1.z);
   let planet: Planet = loadPlanet(row);
-  let h: f32 = terrainHeight(row, planet, n, i32(fsIn.job1.w));
-  let climate: vec2f = planetClimate(n, planet);
-  o.color0 = vec4f(h, climate.x, climate.y, 1.0);
+  o.color0 = vec4f(terrainAt(row, planet, n, i32(fsIn.job1.w)), 1.0);
   return o;
 }`,
   uniforms: planetUniform,
@@ -88,6 +87,8 @@ export const PATCH_LAYOUT: VertexBufferLayout = {
 /** Vertex work shared by the camera pass and the shadow passes. */
 const TERRAIN_CORE = /* wgsl */ `
 struct TerrainPoint {
+  // Where the point is drawn: on the ground, or below it along a skirt.
+  place: vec3f,
   rel: vec3f,
   dir: vec3f,
   normal: vec3f,
@@ -137,10 +138,18 @@ fn terrainPoint(vsIn: VertexIn) -> TerrainPoint {
   let spacing: f32 = length(pr0 - pl0) * 0.5;
   let crease: f32 = ((hl + hr + hd + hu) * 0.25 - h) / max(spacing, 0.0000001);
   let ao: f32 = clamp(1.0 - crease * 0.6, 0.6, 1.0);
+  var drop: f32 = 0.0;
   if (vsIn.grid.z > 0.5) {
-    hv = hv - pl.clip.z * hs;
+    // A skirt hides the crack beside a coarser neighbour. It hangs from the
+    // edge but is shaded as the edge itself: shaded where it hangs it would
+    // lie in the shadow of the ground above and dot the seams with black.
+    // Deeper where the ground is steep: a coarser neighbour can be off by as
+    // much as the height changes from one vertex to the next.
+    let steep: f32 = max(max(abs(hl - h), abs(hr - h)), max(abs(hd - h), abs(hu - h)));
+    drop = pl.clip.z * hs + steep;
   }
   t.rel = patchPoint(face, uc, vc, du, dv, f, L, hv) + vsIn.inst3.xyz;
+  t.place = t.rel - t.dir * drop;
   t.normal = normal;
   t.data = vec4f(h, data.y, data.z, ao);
   return t;
@@ -152,7 +161,7 @@ export const terrainProgram = (): PipelineDesc => ({
 fn vs(vsIn: VertexIn) -> Varyings {
   var o: Varyings;
   let t: TerrainPoint = terrainPoint(vsIn);
-  o.position = viewClip(t.rel);
+  o.position = viewClip(t.place);
   o.n = t.dir;
   o.rel = t.rel;
   o.normal = t.normal;
@@ -168,7 +177,9 @@ fn bump(normal: vec3f, p: vec3f, height: f32) -> vec3f {
   let det: f32 = dot(px, r1);
   let grad: vec3f = sign(det) * (dpdxFine(height) * r1 + dpdyFine(height) * r2);
   let bumped: vec3f = abs(det) * normal - grad;
-  return select(normal, normalize(bumped), dot(bumped, bumped) > 0.0);
+  // Along a skirt both derivatives run the same way and leave only rounding.
+  let solid: bool = det * det > 0.000001 * dot(px, px) * dot(py, py) && dot(bumped, bumped) > 0.0;
+  return select(normal, normalize(bumped), solid);
 }
 fn fs(fsIn: Varyings) -> FragOut {
   var o: FragOut;
@@ -205,7 +216,8 @@ fn fs(fsIn: Varyings) -> FragOut {
   // Sky light plus light bounced off the surrounding sunlit ground, which
   // keeps shadows readable on airless worlds.
   let bounce: vec3f = (sunLight * max(dot(n, sun), 0.0) + sunLight1 * max(dot(n, pl.sun1.xyz), 0.0)) * 0.05;
-  let ambient: vec3f = skyAmbient(n, sun, pl.sun0Color.rgb, air) + night + bounce;
+  let sky: vec3f = skyAmbient(n, sun, pl.sun0Color.rgb, air);
+  let ambient: vec3f = sky + night + bounce;
   var color: vec3f = vec3f(0.0);
   if (planet.giant > 0.5) {
     // A giant has no ground: this is the top of its cloud deck. Planet-scale
@@ -214,8 +226,13 @@ fn fs(fsIn: Varyings) -> FragOut {
     let footprintM: f32 = dist * meters * 2.0 * pl.eye.w / pl.viewport.y;
     let pm: vec3f = n * meters;
     let drift: vec3f = vec3f(pl.viewport.z * 4.0, 0.0, 0.0);
-    let billow: f32 = fbm(pm * 0.0006 + drift * 0.0006, 4) * (1.0 - smoothstep(300.0, 900.0, footprintM));
-    let tuft: f32 = fbm(pm * 0.006 + drift * 0.006, 3) * (1.0 - smoothstep(30.0, 90.0, footprintM));
+    let shares: vec2f = vec2f(1.0) - smoothstep(vec2f(300.0, 30.0), vec2f(900.0, 90.0), vec2f(footprintM));
+    var puffs: vec2f = vec2f(0.0);
+    for (var i: i32 = 0; i < 2; i = i + 1) {
+      puffs[i] = fbm((pm + drift) * select(0.006, 0.0006, i == 0), 4 - i) * shares[i];
+    }
+    let billow: f32 = puffs.x;
+    let tuft: f32 = puffs.y;
     var albedo: vec3f = gasColor(row, planet, n, pl.viewport.z);
     albedo = albedo * (0.82 + billow * 0.35 + tuft * 0.12);
     var normal: vec3f = normalize(fsIn.normal);
@@ -225,26 +242,35 @@ fn fs(fsIn: Varyings) -> FragOut {
     let wrap1: f32 = clamp((dot(normal, pl.sun1.xyz) + 0.4) / 1.4, 0.0, 1.0);
     color = albedo * ((sunLight * wrap + sunLight1 * wrap1) * 0.9 + ambient * 1.6);
   } else if (h < 0.0 && wet) {
-    let shade: f32 = sunShadow(fsIn.rel, max(dot(n, sun), 0.0));
-    color = shadeLiquid(row, planet, n, h, viewDir, dist, sun, (sunLight + sunLight1) * (0.35 + 0.65 * shade), ambient);
+    let shade: f32 = sunShadow(fsIn.rel, n);
+    color = shadeLiquid(row, planet, n, h, viewDir, dist, sun, (sunLight + sunLight1) * (0.35 + 0.65 * shade), ambient, sky, air);
   } else {
     // Three scales of variation: fields (≈200 m), patches (≈20 m), grain (≈1.5 m).
     // Each scale fades out before its wavelength drops under two pixels, so
     // the ground does not shimmer into moiré rings from altitude.
-    let pm: vec3f = n * meters;
+    // Measured at the point itself, height included, so cliffs are not streaked.
+    let at: vec3f = n * (1.0 + h);
+    let pm: vec3f = at * meters;
     let footprintM: f32 = distM * 2.0 * pl.eye.w / pl.viewport.y;
     let broadOctaves: i32 = select(3, 2, footprintM > 12.0);
-    let broad: f32 = fbm(n * 900.0 + planet.offset, broadOctaves) * (1.0 - smoothstep(40.0, 120.0, footprintM));
-    let meso: f32 = gnoise(pm * 0.05) * (1.0 - smoothstep(4.0, 12.0, footprintM));
+    let broad: f32 = fbm(at * 900.0 + planet.offset, broadOctaves) * (1.0 - smoothstep(40.0, 120.0, footprintM));
+    // Patches, grain and the warp of the strata: one loop, one copy of noise.
+    let grains: vec3f = vec3f(0.05, 0.65, 0.004);
+    var taps: vec3f = vec3f(0.0);
+    for (var i: i32 = 0; i < 3; i = i + 1) {
+      taps[i] = gnoise(pm * grains[i]);
+    }
+    let meso: f32 = taps.x * (1.0 - smoothstep(4.0, 12.0, footprintM));
     let near: f32 = exp(-distM * 0.012);
-    let micro: f32 = gnoise(pm * 0.65) * near;
+    let micro: f32 = taps.y * near;
     let detail: f32 = broad + meso * 0.35 + micro * 0.2;
     let slope: f32 = clamp(1.0 - dot(fsIn.normal, n), 0.0, 1.0) * 4.0;
-    let m: Material = surfaceMaterial(row, planet, n, h, slope, climate, detail);
+    let spread: vec2f = vec2f(length(fwidth(n)), length(fwidth(n * (1.0 + h))));
+    let m: Material = surfaceMaterial(row, planet, n, h, slope, climate, detail, spread);
     var albedo: vec3f = m.albedo;
     // Exposed rock shows sedimentary strata: warped horizontal layers a few
     // metres thick, each with its own tone, separated by darker seams.
-    let strataH: f32 = h * meters + gnoise(pm * 0.004) * 14.0 + broad * 9.0;
+    let strataH: f32 = h * meters + taps.z * 14.0 + broad * 9.0;
     let rocky: f32 = smoothstep(0.32, 0.62, slope + detail * 0.08) * (1.0 - m.snow);
     // Thick formations (≈45 m) stay readable from kilometres away; their
     // colours blend over a few metres instead of meeting at a ruled line.
@@ -266,7 +292,7 @@ fn fs(fsIn: Varyings) -> FragOut {
     // Forests read as canopy from afar, where the instanced trees end.
     let top: vec3f = topBiomes(row, planet, climate);
     let forest: f32 = mix(canopyDensity(row, i32(top.y)), canopyDensity(row, i32(top.x)), top.z);
-    let canopy: f32 = smoothstep(180.0, 420.0, distM) * forest * (1.0 - m.snow) * (1.0 - smoothstep(0.25, 0.6, slope / 4.0));
+    let canopy: f32 = smoothstep(pl.handoff.y * 0.45, pl.handoff.y, distM) * forest * (1.0 - m.snow) * (1.0 - smoothstep(0.25, 0.6, slope / 4.0));
     albedo = mix(albedo, m.foliage * (0.45 + broad * 0.2), canopy * 0.85);
     // Grass reads brighter and greener close up, where the blades stand.
     albedo = mix(albedo, m.foliage * 0.8, m.grass * 0.35 * near);
@@ -275,9 +301,12 @@ fn fs(fsIn: Varyings) -> FragOut {
     // vertical ribs; shade them as facets instead, like the low-poly flora.
     // Near the horizon a triangle can be edge-on: no facet normal there (and
     // never a NaN, which bloom would smear into bright specks).
-    let cr: vec3f = cross(dpdx(fsIn.rel), dpdy(fsIn.rel));
+    let acrossX: vec3f = dpdx(fsIn.rel);
+    let acrossY: vec3f = dpdy(fsIn.rel);
+    let cr: vec3f = cross(acrossX, acrossY);
     let crLen: f32 = dot(cr, cr);
-    let facet0: vec3f = select(normal, cr * inverseSqrt(max(crLen, 1e-36)), crLen > 1e-36);
+    let flatEnough: bool = crLen > max(1e-36, 0.000001 * dot(acrossX, acrossX) * dot(acrossY, acrossY));
+    let facet0: vec3f = select(normal, cr * inverseSqrt(max(crLen, 1e-36)), flatEnough);
     let facet: vec3f = select(-facet0, facet0, dot(facet0, viewDir) < 0.0);
     let faceted: f32 = smoothstep(0.3, 0.6, 1.0 - dot(normal, n)) * (1.0 - smoothstep(600.0, 1200.0, distM));
     if (faceted > 0.0) {
@@ -287,16 +316,21 @@ fn fs(fsIn: Varyings) -> FragOut {
     normal = bump(normal, fsIn.rel, relief);
     let ndl: f32 = max(dot(normal, sun), 0.0);
     let ndl1: f32 = max(dot(normal, pl.sun1.xyz), 0.0);
-    let shade: f32 = sunShadow(fsIn.rel, ndl);
+    let shade: f32 = sunShadow(fsIn.rel, normalize(fsIn.normal));
     let ao: f32 = fsIn.data.w * (1.0 - canopy * 0.3);
-    let diffuse: vec3f = (sunLight * ndl + sunLight1 * ndl1) * shade + ambient * ao * (0.65 + 0.35 * dot(normal, n));
+    // Along a crest the ground turns from the sun within a single pixel. Lit
+    // in full, those pixels would string white dots along the ridge: give
+    // them about the average of both sides.
+    let turning: f32 = 1.0 - 0.75 * smoothstep(0.2, 0.7, length(fwidth(fsIn.normal)));
+    let diffuse: vec3f = (sunLight * ndl + sunLight1 * ndl1) * (shade * turning) + ambient * ao * (0.65 + 0.35 * dot(normal, n));
     color = albedo * diffuse;
     if (m.roughness < 0.5) {
       let hv: vec3f = normalize(sun - viewDir);
       color = color + sunLight * shade * pow(max(dot(normal, hv), 0.0), 80.0) * (1.0 - m.roughness) * 0.6;
     }
-    let darkness: f32 = 1.0 - smoothstep(0.0, 0.15, luminance(sunLight) * max(dot(n, sun), 0.0) + luminance(ambient) * 2.0);
-    color = color + m.emission * (0.15 + darkness * 0.85);
+    // Eyes used to the dark see the glow: it comes up slowly with the dusk.
+    let darkness: f32 = 1.0 - smoothstep(-0.22, 0.16, dot(n, sun));
+    color = color + m.emission * (0.22 + darkness * 0.33);
   }
   // Premultiplied over the orbital sphere, which shows through while the
   // view hands over between the two renderers.
@@ -329,7 +363,7 @@ export const terrainShadowProgram = (): PipelineDesc => ({
 fn vs(vsIn: VertexIn) -> Varyings {
   var o: Varyings;
   let t: TerrainPoint = terrainPoint(vsIn);
-  o.position = shadowClip(t.rel, i32(cascade.cascade.x));
+  o.position = shadowClip(t.place, i32(cascade.cascade.x));
   return o;
 }`,
   uniforms: [...planetUniform, { name: 'cascade', block: CascadeBlock }],
@@ -350,6 +384,7 @@ fn vs(vsIn: VertexIn) -> Varyings {
 export const atmosphereProgram = (): PipelineDesc => ({
   label: 'atmosphere',
   code: `${LIB}
+${WEATHER}
 fn vs(vsIn: VertexIn) -> Varyings {
   var o: Varyings;
   let p: vec2f = fullscreenPosition(vsIn.vertexIndex);
@@ -377,9 +412,9 @@ fn fs(fsIn: Varyings) -> FragOut {
   let coord: vec2i = vec2i(floor(fsIn.position.xy));
   let scene: vec3f = textureLoad(sceneTex, coord, 0).rgb;
   let stored: vec4f = textureLoad(distTex, coord, 0);
-  let tMax: f32 = select(1000000.0, stored.x, stored.w > 0.5);
   let rd: vec3f = cameraRay(fsIn.ndc, pl.forward.xyz, pl.right.xyz, pl.up.xyz, pl.eye.w, pl.viewport.w);
   let ro: vec3f = pl.eye.xyz;
+  let tMax: f32 = select(1000000.0, stored.x, stored.w > 0.5);
   let row: i32 = i32(pl.info.x);
   let planet: Planet = loadPlanet(row);
   let air: Air = loadAir(row);
@@ -418,8 +453,34 @@ fn fs(fsIn: Varyings) -> FragOut {
     let sc: Scatter = scatterAlong(ro, rd, tMax, air, sun, sunColor, pl.sun1.xyz, sunColor1, steps);
     color = scene * sc.transmittance + sc.light;
   }
+  // Distant ground takes on the colours of the dusk behind it.
+  let zenith: vec3f = normalize(ro);
+  let reach: f32 = select(1.0, smoothstep(0.004, 0.09, stored.x) * 0.5, stored.w > 0.5);
+  color = color + afterglow(rd, zenith, sun, sunColor, air) * (reach * (1.0 - 0.5 * cloud.a) * (1.0 - smoothstep(air.height * 0.5, air.height * 1.6, pl.state.x)));
+  // The night sky's own lights and the day's bows and halos; the ground and
+  // the clouds hide them.
+  let up: vec3f = normalize(ro);
+  let aloft: f32 = 1.0 - smoothstep(0.02, 0.06, pl.state.x);
+  if (planet.giant < 0.5 && air.density > 0.0 && aloft > 0.0 && dot(rd, up) > -0.05) {
+    let open: f32 = select(1.0 - cloud.a, 0.0, stored.w > 0.5) * aloft;
+    let night: f32 = 1.0 - smoothstep(0.05, 0.5, pl.state.y);
+    if (night > 0.0 && open > 0.0) {
+      color = color + meteors(rd, up) * (night * open);
+      if (pl.aurora.w > 0.0) {
+        let dither: f32 = fract(52.9829189 * fract(dot(fsIn.position.xy, vec2f(0.06711056, 0.00583715))));
+        color = color + auroraAbove(ro, rd, dither) * (night * open);
+      }
+    }
+    if (pl.weather.y > 0.0 && pl.state.y > 0.0) {
+      // A bow hangs in front of far hills as well, never of near ground.
+      let deep: f32 = select(1.0, smoothstep(0.004, 0.02, stored.x), stored.w > 0.5);
+      let shine: vec3f = sunColor * sunTransmittance(ro, sun, air);
+      color = color + skyOptics(rd, sun, up) * shine * (pl.weather.y * deep * aloft);
+    }
+  }
   // Mid hand-off the scene already holds the orbital sphere with its own air.
-  o.color0 = vec4f(mix(scene, color, pl.handoff.x), 1.0);
+  // Alpha marks what must stay crisp (see weather below).
+  o.color0 = vec4f(mix(scene, color, pl.handoff.x), 0.0);
   return o;
 }`,
   uniforms: planetUniform,
@@ -430,4 +491,118 @@ fn fs(fsIn: Varyings) -> FragOut {
   ],
   varyings: [{ name: 'ndc', type: 'vec2f' }],
   outputs: [{ format: 'rgba16float' }],
+});
+
+/** Snow, rain, embers, spores… round the camera, over the finished air. */
+export const weatherProgram = (): PipelineDesc => ({
+  label: 'weather',
+  code: `${LIB}
+${WEATHER}
+fn vs(vsIn: VertexIn) -> Varyings {
+  var o: Varyings;
+  let id: u32 = u32(vsIn.instanceIndex);
+  let h: vec4f = vec4f(rand01(id * 4u + 11u), rand01(id * 4u + 12u), rand01(id * 4u + 13u), rand01(id * 4u + 14u));
+  let kind: i32 = i32(pl.weather.x + 0.5);
+  let side: f32 = pl.weather.z;
+  let time: f32 = pl.viewport.z;
+  let m: Mote = moteOf(kind, h.w);
+  // Every particle repeats once per box; wrapped round the eye, the box
+  // seems endless.
+  let sway: vec3f = vec3f(sin(time * 0.9 + h.x * 40.0), sin(time * 0.7 + h.y * 40.0) * 0.4, cos(time * 0.8 + h.z * 40.0)) * m.wander;
+  let q: vec3f = h.xyz * side + m.velocity * time + sway - pl.weatherEye.xyz;
+  let p: vec3f = (fract(q / side) - vec3f(0.5)) * side;
+  let up: vec3f = normalize(pl.eye.xyz);
+  let world: vec3f = pl.weatherEast.xyz * p.x + up * p.y + pl.weatherNorth.xyz * p.z;
+  let dist: f32 = max(length(world), 0.001);
+  let edge: vec3f = abs(p) / side;
+  // The faster the eye, the further off it still makes out a single speck.
+  let fade: f32 = (1.0 - smoothstep(0.34, 0.5, max(edge.x, max(edge.y, edge.z)))) * smoothstep(1.0, 4.0, dist / (1.0 + pl.weatherFlow.w * 0.1));
+  // Never thinner than two pixels: fainter instead.
+  let pixel: f32 = dist * pl.eye.w * 2.0 / pl.viewport.y;
+  let size: f32 = max(m.size, pixel);
+  // In flight a particle crosses metres between two frames. Drawn as a dot it
+  // would be a white pixel that flashes up once, so it is drawn as the eye or
+  // a film would see it: smeared along its path and that much fainter.
+  let passing: vec3f = m.velocity - pl.weatherFlow.xyz;
+  let pace: f32 = length(passing);
+  let smear: f32 = max(m.stretch, pace / 120.0);
+  let corner: vec2f = vec2f(f32(vsIn.vertexIndex & 1u), f32((vsIn.vertexIndex >> 1u) & 1u)) * 2.0 - vec2f(1.0);
+  var along: vec3f = pl.up.xyz;
+  var across: vec3f = pl.right.xyz;
+  var reach: f32 = size;
+  var width: f32 = size;
+  if (smear > size && pace > 0.001) {
+    let v: vec3f = passing / pace;
+    along = pl.weatherEast.xyz * v.x + up * v.y + pl.weatherNorth.xyz * v.z;
+    // Coming straight at the eye it has no side to show.
+    let side0: vec3f = cross(along, world);
+    across = side0 / max(length(side0), 0.0001);
+    reach = size + smear;
+  } else if (kind == 6) {
+    // Petals tumble.
+    let spin: f32 = time * (1.5 + h.x * 2.0) + h.y * TAU;
+    along = pl.up.xyz * cos(spin * 0.6) + pl.right.xyz * sin(spin * 0.6);
+    across = pl.right.xyz * cos(spin * 0.6) - pl.up.xyz * sin(spin * 0.6);
+    width = size * (0.25 + 0.75 * abs(sin(spin)));
+    reach = size * 0.7;
+  }
+  let meters: f32 = pl.weatherColor.w;
+  let rel: vec3f = (world + along * corner.y * reach + across * corner.x * width) / meters;
+  o.position = select(vec4f(2.0, 2.0, 2.0, 1.0), viewClip(rel), dot(rel, pl.forward.xyz) > 0.0 && fade > 0.0);
+  o.uv = corner;
+  o.dist = dist / meters;
+  let row: i32 = i32(pl.info.x);
+  let air: Air = loadAir(row);
+  let sun: vec3f = pl.sun0.xyz;
+  let sunLight: vec3f = pl.sun0Color.rgb * sunTransmittance(pl.eye.xyz, sun, air) * smoothstep(-0.03, 0.03, dot(up, sun));
+  let light: vec3f = sunLight * 0.42 + skyAmbient(up, sun, pl.sun0Color.rgb, air) + nightAmbient(up);
+  let thin: f32 = min(m.size / size, 1.0);
+  // As much light as the still particle gives, spread along the smear.
+  let spread: f32 = select(thin, (m.size + m.stretch) / reach, reach > size + 0.0001);
+  var strength: f32 = fade * thin * min(spread, 1.0);
+  // On the wing only rain is left to see; the rest is for standing in.
+  let calm: vec2f = select(vec2f(5.0, 26.0), vec2f(60.0, 220.0), kind == 2);
+  strength = strength * (1.0 - smoothstep(calm.x, calm.y, pl.weatherFlow.w));
+  if (kind == 2) {
+    strength = strength * 0.3;
+  } else if (kind == 1) {
+    strength = strength * 0.75;
+  } else if (kind == 4 || kind == 5) {
+    // Pollen and dust let the view through.
+    strength = strength * 0.5;
+  }
+  if (kind == 7) {
+    // Each firefly keeps its own slow beat.
+    strength = strength * smoothstep(0.1, 0.8, sin(time * (0.8 + h.x) + h.y * TAU));
+  }
+  // Full sunlight would burn every flake into a hard white disc.
+  let soft: vec3f = light / (1.0 + max(light.x, max(light.y, light.z)) * 0.6);
+  let shone: vec3f = pl.weatherColor.rgb * mix(soft, vec3f(2.6), m.glow);
+  // Some alpha even where it only adds light: edge smoothing (post.wgsl) keeps
+  // off marked pixels, it would turn every speck into a little cross.
+  o.tint = vec4f(shone * strength, strength * max(1.0 - m.glow, 0.05));
+  return o;
+}
+fn fs(fsIn: Varyings) -> FragOut {
+  var o: FragOut;
+  let stored: vec4f = textureLoad(distTex, vec2i(floor(fsIn.position.xy)), 0);
+  let hidden: bool = stored.w > 0.5 && stored.x < fsIn.dist;
+  let d: f32 = length(fsIn.uv);
+  let disc: f32 = 1.0 - smoothstep(0.0, 1.0, d);
+  let soft: f32 = select(disc, 0.0, hidden);
+  o.color0 = fsIn.tint * (soft * pl.handoff.x);
+  return o;
+}`,
+  uniforms: planetUniform,
+  textures: [
+    { name: 'distTex', kind: 'unfilterable' },
+    { name: 'planetTex', kind: 'unfilterable' },
+  ],
+  varyings: [
+    { name: 'uv', type: 'vec2f' },
+    { name: 'dist', type: 'f32' },
+    { name: 'tint', type: 'vec4f' },
+  ],
+  topology: 'triangle-strip',
+  outputs: [{ format: 'rgba16float', blend: 'premultiplied' }],
 });

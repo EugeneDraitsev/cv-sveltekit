@@ -3,7 +3,7 @@
  * weights. The camera stands on this height, landing sites are chosen with it
  * and the HUD names the biome under the player. Keep in lock-step with WGSL.
  */
-import { cellular, fbm, gnoise, ridged } from './noise';
+import { cellularEdge, fbm, gnoise, rand, ridged } from './noise';
 import { RELIEF_STYLES } from './biomes';
 import type { PlanetData } from './system';
 
@@ -81,19 +81,31 @@ export function climate(params: TerrainParams, x: number, y: number, z: number):
 }
 
 const SHARPNESS = 60;
-const weight = (c: [number, number], center: [number, number]) => {
+const distance2 = (c: [number, number], center: [number, number]) => {
   const dx = c[0] - center[0];
   const dy = c[1] - center[1];
-  return Math.exp(-(dx * dx + dy * dy) * SHARPNESS);
+  return dx * dx + dy * dy;
 };
+
+/** Squared distance in climate to the closest biome. */
+function nearestBiome(params: TerrainParams, c: [number, number]) {
+  let nearest = 9;
+  for (const b of params.biomes) nearest = Math.min(nearest, distance2(c, b.climate));
+  return nearest;
+}
+
+/** How much a biome counts next to the closest one, which weighs 1. */
+const weight = (c: [number, number], center: [number, number], nearest: number) =>
+  Math.exp((nearest - distance2(c, center)) * SHARPNESS);
 
 /** Index of the dominant biome and the per-biome weights. */
 export function biomeAt(params: TerrainParams, x: number, y: number, z: number) {
   const c = climate(params, x, y, z);
+  const nearest = nearestBiome(params, c);
   let best = -1;
   let index = 0;
   const weights = params.biomes.map((b, i) => {
-    const w = weight(c, b.climate);
+    const w = weight(c, b.climate, nearest);
     if (w > best) {
       best = w;
       index = i;
@@ -108,6 +120,8 @@ const smoothstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 const fract = (v: number) => v - Math.floor(v);
+/** 0 on the border between two cells, 1 well inside one; see WGSL. */
+const inCell = (edge: number) => smoothstep(0, 0.25, edge);
 
 function reliefShape(
   style: number,
@@ -171,14 +185,18 @@ function reliefShape(
       let s = 0.35;
       let amp = 1;
       for (let kk = 0; kk < 2; kk++) {
-        const [dist, id] = cellular(px * s + kk * 17, py * s + kk * 17, pz * s + kk * 17);
+        const [dist, edge, id] = cellularEdge(px * s + kk * 17, py * s + kk * 17, pz * s + kk * 17);
         const radius = 0.18 + id * 0.3;
         const r = dist / radius;
         if (r < 1.6) {
           const bowl = (r * r - 1) * 0.55;
           const rim = Math.exp(-Math.pow((r - 1) / 0.22, 2)) * 0.35;
           h +=
-            (Math.min(bowl, 0) + rim) * amp * (1 - smoothstep(1.2, 1.6, r)) * (id >= 0.35 ? 1 : 0);
+            (Math.min(bowl, 0) + rim) *
+            amp *
+            (1 - smoothstep(1.2, 1.6, r)) *
+            (id >= 0.35 ? 1 : 0) *
+            inCell(edge);
         }
         s *= 2.6;
         amp *= 0.45;
@@ -186,16 +204,93 @@ function reliefShape(
       return h;
     }
     case 7: {
-      const [dist, id] = cellular(px * 1.8, py * 1.8, pz * 1.8);
+      const [dist, edge, id] = cellularEdge(px * 1.8, py * 1.8, pz * 1.8);
       const spire = Math.pow(Math.max(0, 1 - dist * 1.5), 2.2) * (id >= 0.45 ? 1 : 0) * (0.8 + id);
-      return 0.25 + fbm(px * 0.5, py * 0.5, pz * 0.5, octaves - 2) * 0.35 + spire * 1.5;
+      return (
+        0.25 + fbm(px * 0.5, py * 0.5, pz * 0.5, octaves - 2) * 0.35 + spire * inCell(edge) * 1.5
+      );
     }
     case 8: {
-      const [r, id] = cellular(px * 0.3, py * 0.3, pz * 0.3);
+      const [r, edge, id] = cellularEdge(px * 0.3, py * 0.3, pz * 0.3);
       const cone = Math.max(0, 1 - r * 1.25) * (0.5 + id);
       const caldera = (1 - smoothstep(0.05, 0.18, r)) * 0.45 * id;
       const flows = fbm(px * 1.1, py * 1.1, pz * 1.1, octaves - 1) * 0.35;
-      return 0.2 + cone * cone * 1.6 - caldera + flows;
+      return 0.2 + (cone * cone * 1.6 - caldera) * inCell(edge) + flows;
+    }
+    case 10: {
+      const w = gnoise(px * 1.6, py * 1.6, pz * 1.6) * 0.3;
+      const [dist, edge, id] = cellularEdge(px * 2.8 + w, py * 2.8 + w, pz * 2.8 + w);
+      const r = (dist + gnoise(px * 12, py * 12, pz * 12) * 0.05) / (0.3 + id * 0.14);
+      const tower = (1 - smoothstep(0.66, 1, r)) * (1 - 0.18 * r * r);
+      const tall = 0.35 + 0.85 * fract(id * 7.31);
+      return (
+        0.12 +
+        fbm(px * 0.6, py * 0.6, pz * 0.6, octaves - 2) * 0.28 +
+        tower * inCell(edge) * tall +
+        fbm(px * 4, py * 4, pz * 4, octaves - 3) * 0.05
+      );
+    }
+    case 11: {
+      const v = (0.5 + fbm(px * 0.8, py * 0.8, pz * 0.8, Math.min(octaves, 6) - 2)) * 34;
+      return (
+        (Math.floor(v) + smoothstep(0.62, 1, fract(v))) / 34 +
+        fbm(px * 3, py * 3, pz * 3, 3) * 0.008
+      );
+    }
+    case 12: {
+      const [, edge, id] = cellularEdge(px * 1.5, py * 1.5, pz * 1.5);
+      const slab = Math.floor(id * 5) / 5;
+      const inside = smoothstep(0.02, 0.15, edge);
+      return (
+        0.12 +
+        fbm(px * 0.5, py * 0.5, pz * 0.5, octaves - 2) * 0.3 +
+        inside * (0.3 + slab * 0.7) +
+        fbm(px * 3, py * 3, pz * 3, octaves - 3) * 0.03
+      );
+    }
+    case 13: {
+      const l = Math.hypot(0.35, 0.2, 0.92);
+      const s =
+        ((px * 0.35 + py * 0.2 + pz * 0.92) / l) * 3.6 + fbm(px * 0.4, py * 0.4, pz * 0.4, 3) * 1.8;
+      const d = Math.abs(fract(s) - 0.5) * 2;
+      const wall = 1 - smoothstep(0.24, 0.62, d + gnoise(px * 5, py * 5, pz * 5) * 0.12);
+      const grouped = smoothstep(-0.18, 0.22, gnoise(px * 0.8, py * 0.8, pz * 0.8));
+      return (
+        0.15 +
+        fbm(px * 0.6, py * 0.6, pz * 0.6, octaves - 2) * 0.3 +
+        wall * grouped * (0.75 + 0.5 * gnoise(px * 1.9, py * 1.9, pz * 1.9)) +
+        fbm(px * 4, py * 4, pz * 4, octaves - 3) * 0.04
+      );
+    }
+    case 14: {
+      const [dist, edge, id] = cellularEdge(px * 2.6, py * 2.6, pz * 2.6);
+      const pool = (dist + gnoise(px * 6, py * 6, pz * 6) * 0.05) / (0.24 + id * 0.22);
+      const r = 2 + (pool - 2) * inCell(edge);
+      const basin = 1 - smoothstep(0.62, 1, r);
+      const rim = Math.exp(-Math.pow((r - 1.08) / 0.16, 2));
+      return (
+        0.45 +
+        fbm(px * 0.5, py * 0.5, pz * 0.5, Math.min(octaves, 6) - 2) * 0.6 -
+        basin * 0.16 +
+        rim * 0.07
+      );
+    }
+    case 15: {
+      const qx = px * 1.35;
+      const qy = py * 1.35;
+      const qz = pz * 1.35;
+      const cx = Math.floor(qx);
+      const cy = Math.floor(qy);
+      const cz = Math.floor(qz);
+      const ring =
+        Math.max(Math.abs(qx - cx - 0.5), Math.abs(qy - cy - 0.5), Math.abs(qz - cz - 0.5)) * 14;
+      const stepped = (Math.floor(ring) + smoothstep(0.7, 1, fract(ring))) / 7;
+      const tall = 0.25 + rand(cx, cy, cz);
+      return (
+        0.15 +
+        fbm(px * 0.4, py * 0.4, pz * 0.4, Math.min(octaves, 6) - 2) * 0.4 +
+        (1 - Math.min(stepped, 1)) * tall
+      );
     }
     default: {
       const base = 0.45 + fbm(px * 0.5, py * 0.5, pz * 0.5, octaves - 2) * 0.5;
@@ -221,12 +316,13 @@ export function terrainHeight(
   let h = e > 0 ? e * params.relief * 0.55 : e * params.relief * 1.6;
   const land = smoothstep(-0.012, 0.22, e);
   const c = climate(params, x, y, z);
+  const nearest = nearestBiome(params, c);
   let total = 0;
   let relief = 0;
   params.biomes.forEach((b, i) => {
-    const w = weight(c, b.climate);
+    const w = Math.max(weight(c, b.climate, nearest) - 0.03, 0);
     total += w;
-    if (w > 0.004) {
+    if (w > 0) {
       const o: Vec3 = [
         params.offset[0] + i * 13.1,
         params.offset[1] + i * 13.1,
@@ -235,6 +331,6 @@ export function terrainHeight(
       relief += w * reliefShape(b.style, x, y, z, b.freq, o, octaves) * b.amp;
     }
   });
-  h += (relief / Math.max(total, 1e-6)) * land;
+  h += (relief / total) * land;
   return h;
 }

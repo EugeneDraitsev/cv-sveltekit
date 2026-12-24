@@ -1,6 +1,6 @@
-import type { PlanetData, StarSystemData } from '../world/system';
+import type { CometData, PlanetData, StarSystemData } from '../world/system';
 import { MAX_MOONS, MAX_PLANETS } from '../world/pack';
-import type { Vec3 } from './math';
+import { add, length, normalize, scale, smoothstep, sub, type Vec3 } from './math';
 
 /** Body-fixed orientation: rows map system-frame vectors into the body frame. */
 export interface Orientation {
@@ -39,6 +39,16 @@ export interface RingState {
   seed: number;
 }
 
+export interface CometState {
+  position: Vec3;
+  size: number;
+  /** Unit directions of the tails and their lengths. */
+  ion: Vec3;
+  ionLength: number;
+  dust: Vec3;
+  dustLength: number;
+}
+
 /** Positions of every body of a system at a moment, in system units. */
 export class SystemState {
   stars: { position: Vec3; radius: number; color: [number, number, number]; luminosity: number }[] =
@@ -46,6 +56,9 @@ export class SystemState {
   planets: PlanetState[] = [];
   moons: MoonState[] = [];
   rings: RingState[] = [];
+  comet: CometState | null = null;
+  /** How far the asteroid belt has turned (radians). */
+  beltTurn = 0;
 
   constructor(readonly system: StarSystemData) {
     this.update(0);
@@ -122,7 +135,44 @@ export class SystemState {
           seed: (ring.seed % 1000) * 0.13,
         };
       });
+    this.beltTurn = sys.belt ? time * sys.belt.speed : 0;
+    this.comet = sys.comet ? cometState(sys.comet, time, sys.extent) : null;
   }
+}
+
+/** Position on a Kepler ellipse with the star at one focus. */
+function cometPosition(c: CometData, time: number): Vec3 {
+  const mean = c.phase + (time / c.period) * Math.PI * 2;
+  let e = mean;
+  for (let i = 0; i < 8; i++) {
+    e -= (e - c.eccentricity * Math.sin(e) - mean) / (1 - c.eccentricity * Math.cos(e));
+  }
+  const x = c.axis * (Math.cos(e) - c.eccentricity);
+  const z = c.axis * Math.sqrt(1 - c.eccentricity ** 2) * Math.sin(e);
+  const ct = Math.cos(c.turn);
+  const st = Math.sin(c.turn);
+  return [
+    x * ct - z * Math.cos(c.inclination) * st,
+    z * Math.sin(c.inclination),
+    x * st + z * Math.cos(c.inclination) * ct,
+  ];
+}
+
+function cometState(c: CometData, time: number, extent: number): CometState {
+  const position = cometPosition(c, time);
+  const away = normalize(position);
+  const motion = normalize(sub(cometPosition(c, time + 0.2), position));
+  // The tails boil off near the star and all but vanish far out. The ions fly
+  // straight away from it; the heavier dust lags behind on the orbit.
+  const heat = 1 - smoothstep(extent * 0.12, extent * 0.95, length(position));
+  return {
+    position,
+    size: c.size * (0.45 + 0.55 * heat),
+    ion: away,
+    ionLength: extent * (0.05 + 0.42 * heat),
+    dust: normalize(add(away, scale(motion, -0.45))),
+    dustLength: extent * (0.03 + 0.26 * heat),
+  };
 }
 
 /** World→body rotation for axial tilt (around z) followed by spin (around y). */

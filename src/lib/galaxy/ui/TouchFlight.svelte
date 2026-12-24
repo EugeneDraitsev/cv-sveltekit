@@ -159,7 +159,7 @@
 <style>
   .touch {
     position: absolute;
-    inset: auto 0 9rem 0;
+    inset: auto 0 calc(var(--dock-bottom) + 3.6rem) 0;
     z-index: 7;
     display: flex;
     justify-content: space-between;
@@ -183,7 +183,6 @@
     border-radius: 50%;
     border: 1px solid rgb(233 236 246 / 0.22);
     background: radial-gradient(circle, rgb(10 12 20 / 0.18), rgb(10 12 20 / 0.45));
-    backdrop-filter: blur(10px);
   }
   .knob {
     position: absolute;
@@ -212,18 +211,12 @@
     border: 1px solid rgb(233 236 246 / 0.22);
     background: rgb(10 12 20 / 0.5);
     color: #e9ecf6;
-    backdrop-filter: blur(10px);
     -webkit-tap-highlight-color: transparent;
     touch-action: none;
   }
-  /* The stick drops to the bottom-left corner; the buttons stay clear of the
-     dock in the bottom-right one. */
   .compact {
-    bottom: 5.4rem;
+    bottom: calc(var(--dock-bottom) + 3.1rem);
     padding: 0 0.75rem;
-  }
-  .compact .actions {
-    margin-bottom: 3.4rem;
   }
   .compact .pad {
     width: 84px;

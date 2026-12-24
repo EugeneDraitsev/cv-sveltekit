@@ -2,11 +2,14 @@ import type { Backend, GpuBuffer, Pipeline, Texture, UniformBuffer } from '../gp
 import { BlockData } from '../gpu/blocks';
 import { GalaxyBlock, PostBlock, SystemBlock } from './blocks';
 import {
+  backgroundProgram,
+  bakeSkyProgram,
   bakeVolumeProgram,
   bloomProgram,
   compositeProgram,
-  galaxySkyProgram,
   galaxyStarsProgram,
+  galaxySettleProgram,
+  galaxyVolumeProgram,
   skyStarsProgram,
   systemProgram,
   systemStarsProgram,
@@ -19,8 +22,10 @@ import type { PlanetData } from '../world/system';
 
 export interface FrameDesc {
   galaxy: BlockData<typeof GalaxyBlock.fields>;
-  /** Draw the volume / galaxy stars / sky stars / markers. */
-  volume: boolean;
+  /** Draw the background (sky, nebulae, galaxy) / galaxy stars / sky stars / markers. */
+  background: boolean;
+  /** Resolution of the galaxy's volume march, as a share of the frame's. */
+  volumeScale: number;
   galaxyStars: boolean;
   skyStars: boolean;
   markers: boolean;
@@ -47,11 +52,18 @@ export class Renderer {
   private hdr!: Texture;
   private blooms: Texture[] = [];
   private volume!: Texture;
+  private skyField!: Texture;
+  /** The volume march as drawn, and with the pattern of its rays averaged out. */
+  private march: Texture | null = null;
+  private settled: Texture | null = null;
   private planetTex: Texture;
   private pipelines!: Record<
-    'galaxy' | 'stars' | 'systems' | 'sky' | 'system' | 'bloom' | 'composite',
+    'march' | 'settle' | 'background' | 'stars' | 'systems' | 'bloom' | 'composite',
     Pipeline
   >;
+  /** What only a view from inside a star system draws; see ensureSystem(). */
+  private inner: { system: Pipeline; sky: Pipeline } | null = null;
+  private innerLoad: Promise<void> | null = null;
   private galaxyUniform: UniformBuffer;
   private systemUniform: UniformBuffer;
   private postUniform: UniformBuffer;
@@ -83,33 +95,36 @@ export class Renderer {
   }
 
   /**
-   * Compile the space pipelines and bake the galaxy. Progress is reported as
-   * the share of shader source compiled so far, a fair proxy for driver time.
+   * Compile what the view of the galaxy draws, then bake the galaxy and the gas
+   * of the deep sky. Everything else compiles behind the first frame. Progress
+   * is the share of shader source compiled so far, a fair proxy for driver time.
    */
   async init(onProgress?: (fraction: number) => void) {
     const b = this.backend;
     const programs = [
       bakeVolumeProgram(),
-      galaxySkyProgram(),
+      bakeSkyProgram(),
+      galaxyVolumeProgram(),
+      galaxySettleProgram(),
+      backgroundProgram(),
       galaxyStarsProgram(),
       systemStarsProgram(),
-      skyStarsProgram(),
-      systemProgram(),
       bloomProgram(),
       compositeProgram(),
     ];
     const total = programs.reduce((sum, desc) => sum + desc.code.length, 0);
     let done = 0;
-    const [bake, galaxy, stars, systems, sky, system, bloom, composite] = await Promise.all(
-      programs.map((desc) =>
-        b.createPipeline(desc).then((pipeline) => {
-          done += desc.code.length;
-          onProgress?.(done / total);
-          return pipeline;
-        }),
-      ),
-    );
-    this.pipelines = { galaxy, stars, systems, sky, system, bloom, composite };
+    const [bake, bakeSky, march, settle, background, stars, systems, bloom, composite] =
+      await Promise.all(
+        programs.map((desc) =>
+          b.createPipeline(desc).then((pipeline) => {
+            done += desc.code.length;
+            onProgress?.(done / total);
+            return pipeline;
+          }),
+        ),
+      );
+    this.pipelines = { march, settle, background, stars, systems, bloom, composite };
     this.volume = b.createTexture({
       width: this.atlasSize[0],
       height: this.atlasSize[1],
@@ -117,19 +132,43 @@ export class Renderer {
       render: true,
       label: 'galaxy volume atlas',
     });
-    // Bake the field once; it never changes afterwards.
-    const data = new BlockData(GalaxyBlock);
-    data.vec('volume', this.volumeDims).set('atlas', this.atlasSize[0], this.atlasSize[1], 1, 1);
-    b.writeUniform(this.galaxyUniform, data.data);
-    b.beginFrame();
-    const pass = b.beginPass({
-      color: [this.volume],
-      clearColor: [0, 0, 0, 0],
-      label: 'bake volume',
+    this.skyField = b.createTexture({
+      width: this.quality.skyMap,
+      height: this.quality.skyMap,
+      format: 'rgba16float',
+      render: true,
+      label: 'sky gas',
     });
-    pass.draw({ pipeline: bake, uniforms: [this.galaxyUniform], count: 3 });
-    pass.end();
-    b.endFrame();
+    // Bake both fields once; they never change afterwards. A uniform buffer
+    // takes one upload per frame, so each bake is a frame of its own.
+    const data = new BlockData(GalaxyBlock);
+    const bakeInto = (target: Texture, pipeline: Pipeline, label: string) => {
+      data.vec('volume', this.volumeDims).set('atlas', target.width, target.height, 1, 1);
+      b.writeUniform(this.galaxyUniform, data.data);
+      b.beginFrame();
+      const pass = b.beginPass({ color: [target], clearColor: [0, 0, 0, 0], label });
+      pass.draw({ pipeline, uniforms: [this.galaxyUniform], count: 3 });
+      pass.end();
+      b.endFrame();
+    };
+    bakeInto(this.volume, bake, 'bake volume');
+    bakeInto(this.skyField, bakeSky, 'bake sky');
+  }
+
+  /** Compile the view from inside a star system, in the background. */
+  ensureSystem() {
+    this.innerLoad ??= Promise.all([
+      this.backend.createPipeline(systemProgram()),
+      this.backend.createPipeline(skyStarsProgram()),
+    ]).then(([system, sky]) => {
+      this.inner = { system, sky };
+    });
+    return this.innerLoad;
+  }
+
+  /** Star systems can be drawn. */
+  get systemReady() {
+    return this.inner !== null;
   }
 
   /**
@@ -192,6 +231,24 @@ export class Renderer {
     }
   }
 
+  /**
+   * The targets of the volume march, a share of the frame's size. It is only
+   * replaced when that share really changes, so no flight reallocates it
+   * frame after frame.
+   */
+  private marchTargets(scale: number) {
+    const width = Math.max(1, Math.ceil(this.width * scale));
+    const height = Math.max(1, Math.ceil(this.height * scale));
+    if (this.march?.width !== width || this.march.height !== height) {
+      for (const t of [this.march, this.settled]) if (t) this.backend.destroyTexture(t);
+      const target = (label: string) =>
+        this.backend.createTexture({ width, height, format: 'rgba16float', render: true, label });
+      this.march = target('galaxy march');
+      this.settled = target('galaxy march, settled');
+    }
+    return [this.march, this.settled!];
+  }
+
   /** Instance data for the explorable systems: 12 floats per system. */
   setMarkers(data: Float32Array) {
     const b = this.backend;
@@ -216,20 +273,34 @@ export class Renderer {
 
     const p = this.pipelines;
     b.beginFrame();
-    const scene = b.beginPass({ color: [this.hdr], clearColor: [0, 0, 0, 1], label: 'scene' });
-    if (frame.volume) {
-      scene.draw({
-        pipeline: p.galaxy,
+    if (frame.background) {
+      const [march, settled] = this.marchTargets(frame.volumeScale);
+      const pass = b.beginPass({ color: [march], clearColor: [0, 0, 0, 0], label: 'volume' });
+      pass.draw({
+        pipeline: p.march,
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
         count: 3,
       });
+      pass.end();
+      const settle = b.beginPass({ color: [settled], clearColor: null, label: 'settle' });
+      settle.draw({ pipeline: p.settle, uniforms: [], textures: [march], count: 3 });
+      settle.end();
     }
-    if (frame.skyStars) {
+    const scene = b.beginPass({ color: [this.hdr], clearColor: [0, 0, 0, 1], label: 'scene' });
+    if (frame.background && this.settled) {
       scene.draw({
-        pipeline: p.sky,
+        pipeline: p.background,
         uniforms: [this.galaxyUniform],
-        count: 6,
+        textures: [this.volume, this.skyField, this.settled],
+        count: 3,
+      });
+    }
+    if (frame.skyStars && this.inner) {
+      scene.draw({
+        pipeline: this.inner.sky,
+        uniforms: [this.galaxyUniform],
+        count: 3,
         instances: this.quality.skyStars,
       });
     }
@@ -238,7 +309,7 @@ export class Renderer {
         pipeline: p.stars,
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
-        count: 6,
+        count: 3,
         instances: this.quality.stars,
       });
     }
@@ -248,13 +319,13 @@ export class Renderer {
         uniforms: [this.galaxyUniform],
         textures: [this.volume],
         vertexBuffers: [this.markerBuffer],
-        count: 6,
+        count: 3,
         instances: this.markerCount,
       });
     }
-    if (frame.system) {
+    if (frame.system && this.inner) {
       scene.draw({
-        pipeline: p.system,
+        pipeline: this.inner.system,
         uniforms: [this.systemUniform],
         textures: [this.planetTex],
         count: 3,
@@ -267,11 +338,11 @@ export class Renderer {
     if (planet && frame.planet) {
       planet.update(frame.planet.view, frame.planet.budget, frame.planet.info, frame.planet.now);
       planet.writeUniform(frame.planet.data, frame.planet.view.eye, frame.planet.info.meters);
-      // Patches keep streaming in while the orbital sphere stands in, so the
-      // surface is ready when the view hands over to it.
+      // Patches and plants keep streaming in while the orbital sphere stands
+      // in, so the surface is ready when the view hands over to it.
       planet.build(this.planetTex);
+      planet.placeFlora(this.planetTex);
       if (frame.planet.mix > 0) {
-        planet.placeFlora(this.planetTex);
         planet.drawShadows(this.planetTex);
         planet.clearDistance();
         planet.drawTerrain(this.hdr, this.planetTex);

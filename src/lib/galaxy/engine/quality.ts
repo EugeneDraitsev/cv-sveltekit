@@ -9,6 +9,10 @@ export interface Quality {
   /** Galaxy volume atlas resolution (x, slices, z). */
   volume: [number, number, number];
   steps: number;
+  /** Resolution of the volume march, as a share of the frame's. */
+  volumeScale: number;
+  /** Side of the baked map of the deep sky's gas, in texels. */
+  skyMap: number;
   stars: number;
   skyStars: number;
 }
@@ -35,6 +39,8 @@ export function pickQuality(h: DeviceHints): Quality {
       maxDpr: 1,
       volume: [96, 24, 96],
       steps: 40,
+      volumeScale: 0.5,
+      skyMap: 512,
       stars: 30_000,
       skyStars: 1500,
     };
@@ -49,6 +55,8 @@ export function pickQuality(h: DeviceHints): Quality {
       maxDpr: 1.5,
       volume: [128, 32, 128],
       steps: 64,
+      volumeScale: 0.5,
+      skyMap: 1024,
       stars: 90_000,
       skyStars: 4000,
     };
@@ -61,6 +69,8 @@ export function pickQuality(h: DeviceHints): Quality {
     maxDpr: 1.5,
     volume: [192, 48, 192],
     steps: 112,
+    volumeScale: 0.5,
+    skyMap: 1024,
     stars: 240_000,
     skyStars: 6000,
   };
