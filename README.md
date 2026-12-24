@@ -95,7 +95,7 @@ liquids are shaded as water, ice, lava or acid.
 lookup tables), a drifting cloud deck that shades the ground, two-cascade sun shadows,
 binary stars, moonlight and starlight at night, and exposure that adapts from noon to
 midnight. Sunsets take their colours from the air they cross, and the twilight arch lingers after
-them. Time-lapse gives every planet a day of about 45 seconds and slows down for dusk and dawn.
+them. Time-lapse gives every planet a day of about 15 seconds and slows down for dusk and dawn.
 
 **Weather.** What drifts through the air — snow, rain, embers, spores, dust, petals, fireflies —
 follows the biome underfoot. The particles live in a box that wraps around the camera, so a few

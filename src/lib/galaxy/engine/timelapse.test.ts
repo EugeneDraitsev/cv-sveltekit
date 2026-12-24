@@ -27,27 +27,28 @@ describe('time-lapse', () => {
   it('gives dusk time to happen, on slow and fast planets alike', () => {
     for (const day of [90, 170, 420]) {
       const frames = watch(day, 60);
-      expect(duskSeconds(frames)).toBeGreaterThan(5);
-      expect(duskSeconds(frames)).toBeLessThan(11);
-      // A whole day takes well under a minute.
-      expect(frames.findIndex((f) => f.angle > Math.PI * 2) / 60).toBeLessThan(55);
+      expect(duskSeconds(frames)).toBeGreaterThan(2.5);
+      expect(duskSeconds(frames)).toBeLessThan(5);
+      // A whole day is over in about a quarter of a minute.
+      expect(frames.findIndex((f) => f.angle > Math.PI * 2) / 60).toBeLessThan(20);
       expect(frames.at(-1)!.angle).toBeGreaterThan(Math.PI * 2);
     }
   });
 
   it('never jumps: the pace changes a little every frame', () => {
     const frames = watch(170, 60, (t) => t > 2 && t < 40);
+    const top = Math.max(...frames.map((f) => f.rate));
     for (let i = 1; i < frames.length; i++) {
       const [a, b] = [frames[i - 1].rate, frames[i].rate];
-      expect(Math.abs(b - a)).toBeLessThan(0.25);
+      expect(Math.abs(b - a)).toBeLessThan(top * 0.06);
     }
     expect(frames[60].rate).toBe(1);
     expect(frames.at(-1)!.rate).toBe(1);
   });
 
   it('is slowest around the horizon', () => {
-    expect(paceOf(0)).toBeLessThan(paceOf(0.3));
-    expect(paceOf(0.3)).toBeLessThan(paceOf(0.9));
+    expect(paceOf(0)).toBeLessThan(paceOf(0.2));
+    expect(paceOf(0.2)).toBeLessThan(paceOf(0.9));
     expect(paceOf(-0.04)).toBeLessThan(paceOf(0.9) / 3);
   });
 });
