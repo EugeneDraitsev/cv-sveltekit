@@ -159,7 +159,7 @@ numbers are a little worse, as before; compare like with like.
 
 ## Validation
 
-- `bun run test:unit` (118 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
+- `bun run test:unit` (119 tests): camera rigs, flights and jumps, the time-lapse, weather, plant
   meshes and chunks, the census of the galaxy, system generation limits and determinism, noise and terrain
   continuity (no tears), landing sites, quadtree refinement, the WGSL → GLSL translator, and a WGSL and a
   GLSL build of every pipeline.

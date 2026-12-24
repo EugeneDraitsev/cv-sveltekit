@@ -60,32 +60,30 @@ describe('plants around the camera', () => {
     }
   });
 
-  it('never come late in a fast flight', () => {
-    for (const [options, budget] of [
-      [HIGH, BUDGET.high],
-      [LOW, BUDGET.low],
-    ] as const) {
-      let placed = 0;
-      for (const planet of PLANETS.slice(0, 4)) {
-        const plants = field(options);
-        const at = (meters: number) =>
-          above(
-            planet,
-            [Math.sin(meters / planet.meters), 0.35, Math.cos(meters / planet.meters)],
-            20,
-          );
-        settle(plants, planet, at(0), budget);
-        const late: Chunk[] = [];
-        // 240 m/s at thirty frames a second: boost, well above the ground.
-        for (let frame = 1; frame < 150; frame++) {
-          const jobs = plants.update(planet, at(frame * 8), 1e4 + frame * 33, budget);
-          placed += jobs.length;
-          late.push(...jobs.filter((c) => c.born > 0));
-        }
-        expect(late.length, planet.name).toBe(0);
+  it.each([
+    ['high', HIGH, BUDGET.high],
+    ['low', LOW, BUDGET.low],
+  ] as const)('never come late in a fast flight on %s', (_, options, budget) => {
+    let placed = 0;
+    for (const planet of PLANETS.slice(0, 4)) {
+      const plants = field(options);
+      const at = (meters: number) =>
+        above(
+          planet,
+          [Math.sin(meters / planet.meters), 0.35, Math.cos(meters / planet.meters)],
+          20,
+        );
+      settle(plants, planet, at(0), budget);
+      const late: Chunk[] = [];
+      // 240 m/s at thirty frames a second: boost, well above the ground.
+      for (let frame = 1; frame < 150; frame++) {
+        const jobs = plants.update(planet, at(frame * 8), 1e4 + frame * 33, budget);
+        placed += jobs.length;
+        late.push(...jobs.filter((c) => c.born > 0));
       }
-      expect(placed).toBeGreaterThan(100);
+      expect(late.length, planet.name).toBe(0);
     }
+    expect(placed).toBeGreaterThan(100);
   });
 
   it('stay where they are while the camera moves', () => {
