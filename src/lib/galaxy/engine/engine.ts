@@ -20,6 +20,7 @@ import {
   clamp,
   damp,
   dot,
+  ease,
   length,
   lerp,
   normalize,
@@ -118,6 +119,8 @@ const QUICK_ASCENT_SECONDS = 3.6;
 const CEILING = 0.85;
 /** How much faster a flight runs while it is hurried along. */
 const HURRY = 2.8;
+/** The longest step (seconds) a flight takes in one frame. */
+const FLIGHT_STEP = 0.1;
 
 /** Altitudes (radii) between which the surface and orbital renderers cross-fade. */
 const HANDOFF_LOW = 0.08;
@@ -146,6 +149,8 @@ interface Flight {
   halfway?: { at: number; run: () => void };
   /** Overrides how present the star system is (0 galaxy … 1 inside it). */
   presence?: (t: number) => number;
+  /** Whether the system's clock ran at take-off: the way round is planned for that. */
+  running: boolean;
 }
 
 /** Where a visitor still wants to go once the current flight is over. */
@@ -755,22 +760,34 @@ export class Engine {
   /**
    * Plan a flight's way round the bodies of the system, which keep moving
    * while it lasts: `path` gives the direct route's eye for a state to come.
+   * `share` is the part of the flight planned for, from its start.
    */
   private detourFor(
     duration: number,
     except: number,
     path: (t: number, state: SystemState) => Vec3,
+    share = 1,
   ): Detour {
     const ahead = new SystemState(this.system!);
+    const seconds = this.playing ? this.flightSeconds(duration) * share : 0;
     const samples = Array.from({ length: 65 }, (_, i) => {
       const t = i / 64;
-      ahead.update(this.systemTime + (this.playing ? duration * t : 0));
+      ahead.update(this.systemTime + seconds * t);
       const eye = path(t, ahead);
       const goal = ahead.planets[except];
       const room = goal ? length(sub(eye, goal.position)) - goal.radius : Infinity;
       return { eye, bodies: this.bodies(except, ahead), room };
     });
     return planDetour(samples);
+  }
+
+  /** How far the planet the camera circles has moved on since this moment. */
+  private rideAlong(): (at: SystemState) => Vec3 {
+    const index = this.systemRig.follow ? this.orbiting : -1;
+    const anchor = this.state?.planets[index]?.position;
+    if (!anchor) return () => [0, 0, 0];
+    const start: Vec3 = [...anchor];
+    return (at) => sub(at.planets[index].position, start);
   }
 
   /** Go somewhere from anywhere, over as many flights as it takes. */
@@ -866,14 +883,22 @@ export class Engine {
     const duration = JUMP_SECONDS + 0.5 * (1 + dot(start.forward, normalize(back)));
     // The path only knows the two stars. The planet the camera circled may
     // stand right in the way out.
-    const leaving = (t: number) => scale(sub(jump.pose(t).eye, starA), 1 / kA);
-    const detour = this.detourFor(duration * jump.middle, -1, (t) => leaving(t * jump.middle));
+    const ride = this.rideAlong();
+    const leaving = (t: number, at: SystemState) =>
+      add(scale(sub(jump.pose(t).eye, starA), 1 / kA), scale(ride(at), 1 - ease(t / jump.middle)));
+    const detour = this.detourFor(
+      duration,
+      -1,
+      (t, ahead) => leaving(t * jump.middle, ahead),
+      jump.middle,
+    );
+    const state = this.state!;
     let arrived = false;
     const local = (t: number): Pose => {
       const pose = jump.pose(t);
       return arrived
         ? { ...pose, eye: scale(sub(pose.eye, starB), 1 / kB) }
-        : { ...pose, eye: add(leaving(t), detour(t / jump.middle)) };
+        : { ...pose, eye: add(leaving(t, state), detour(t / jump.middle)) };
     };
     this.systemRig.follow = null;
     this.startFlight({
@@ -907,12 +932,22 @@ export class Engine {
     const back = this.galaxyReturn ?? this.galaxyRig.pose();
     const from = this.camera.pose;
     const to: Pose = { ...back, eye: scale(sub(back.eye, star), 1 / this.k) };
+    // From the orbit of a planet the start rides along with it, and the way
+    // out goes round it.
+    const ride = this.rideAlong();
+    this.systemRig.follow = null;
+    const fly = (t: number, at: SystemState, aside?: Vec3) => {
+      const start = { ...from, eye: add(from.eye, ride(at)) };
+      return flightPose(start, to, [0, 0, 0], [0, 0, 0], t, 0.42, [0, 0.7], aside);
+    };
+    const detour = this.detourFor(FLIGHT_SECONDS, -1, (t, ahead) => fly(t, ahead).eye);
+    const state = this.state!;
     this.mode = 'galaxy';
     this.startFlight({
       frame: 'S',
       from,
       to,
-      path: (t) => flightPose(from, to, [0, 0, 0], [0, 0, 0], t),
+      path: (t) => fly(t, state, detour(t)),
       label: 'Returning to the galaxy',
       duration: FLIGHT_SECONDS,
       done: () => {
@@ -1048,11 +1083,21 @@ export class Engine {
     });
     this.mode = 'system';
     this.timeLapse = false;
+    // A moon may pass overhead, or a star stand close.
+    const climb = (t: number) => coast(t, ascentPose(start, end, t));
+    const detour = this.detourFor(duration, index, (t, ahead) => {
+      const { position, radius } = ahead.planets[index];
+      return add(position, scale(climb(t).eye, radius));
+    });
+    const { radius } = planet;
     this.startFlight({
       frame: 'P',
       from,
       to: toBodyPose(end),
-      path: (t) => toBodyPose(coast(t, ascentPose(start, end, t))),
+      path: (t) => {
+        const pose = climb(t);
+        return toBodyPose({ ...pose, eye: add(pose.eye, scale(detour(t), 1 / radius)) });
+      },
       label: 'Returning to orbit',
       duration,
       done: () => {
@@ -1186,18 +1231,19 @@ export class Engine {
     this.interact();
   }
 
-  private startFlight(f: Omit<Flight, 'elapsed'>) {
-    this.flight = {
-      ...f,
-      elapsed: 0,
-      // Reduced motion shortens flights but keeps them: a 0.3 s jump between
-      // orbit and ground is more jarring than a brief, smooth move.
-      duration: this.instant
-        ? 0.001
-        : this.reducedMotion
-          ? Math.max(1.6, f.duration * 0.5)
-          : f.duration,
-    };
+  /**
+   * How long a flight really lasts. Reduced motion shortens flights but keeps
+   * them: a 0.3 s jump between orbit and ground is more jarring than a brief,
+   * smooth move.
+   */
+  private flightSeconds(duration: number) {
+    if (this.instant) return 0.001;
+    return this.reducedMotion ? Math.max(1.6, duration * 0.5) : duration;
+  }
+
+  private startFlight(f: Omit<Flight, 'elapsed' | 'running'>) {
+    const duration = this.flightSeconds(f.duration);
+    this.flight = { ...f, elapsed: 0, duration, running: this.playing };
     this.pace = 1;
     this.hurried = false;
     this.camera = { frame: f.frame, pose: f.from };
@@ -1567,21 +1613,27 @@ export class Engine {
     this.last = now;
     const dt = Math.min(elapsed, 0.05);
     if (this.playing) this.skyTime += dt;
-    if (this.playing || this.mode === 'planet') {
+    const running = this.playing || this.mode === 'planet';
+    if (running) {
       this.time += dt;
       if (this.mode === 'galaxy' && !this.flight) {
         this.angle += dt * this.settings.rotation * GALAXY_TURN;
         this.skyAngle += dt * this.settings.rotation * SKY_TURN;
         this.floatTime += dt;
       }
-      if (this.state) this.systemTime += dt * this.lapse.rate;
+    }
+    // A flight goes round the planets where it expects them: hurried along, it
+    // takes the whole system with it, and a pause waits for its end.
+    if (this.state && (this.flight?.running ?? running)) {
+      const step = this.flight ? Math.min(elapsed, FLIGHT_STEP) * this.pace : dt;
+      this.systemTime += step * this.lapse.rate;
     }
     this.state?.update(this.systemTime);
     this.updateLapse(dt);
     this.floatGalaxy(dt);
     if (this.flight) {
       // Flights follow wall time so a slow GPU cannot stretch them.
-      this.updateFlight(Math.min(elapsed, 0.1));
+      this.updateFlight(Math.min(elapsed, FLIGHT_STEP));
     } else if (this.mode === 'planet' && this.rig) {
       this.rig.update(this.flightInput(), dt);
       this.camera = { frame: 'P', pose: this.rig.pose() };

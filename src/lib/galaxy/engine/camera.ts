@@ -271,20 +271,31 @@ export function planDetour(
       const relative = (i: number) =>
         sub(add(samples[i].eye, detour(i / last)), samples[i].bodies[j].position);
       const safe = samples[0].bodies[j].radius * FLIGHT_CLEARANCE;
+      // Look between the samples as well: far out, a fast flight can have a
+      // whole planet between two of them.
       let nearest = 0;
       let miss = Infinity;
-      for (let i = 0; i <= last; i++) {
-        const d = length(relative(i));
+      let here: Vec3 = [0, 0, 0];
+      let step: Vec3 = [0, 0, 0];
+      let a = relative(0);
+      for (let i = 0; i < last; i++) {
+        const b = relative(i + 1);
+        const move = sub(b, a);
+        const u = clamp(-dot(a, move) / Math.max(dot(move, move), 1e-30), 0, 1);
+        const at = add(a, scale(move, u));
+        const d = length(at);
         if (d < miss) {
           miss = d;
-          nearest = i;
+          nearest = i + u;
+          here = at;
+          step = move;
         }
+        a = b;
       }
       // Whatever is close at either end belongs to the poses themselves.
       if (miss >= (safe * TOO_CLOSE) / FLIGHT_CLEARANCE || nearest < 2 || nearest > last - 2)
         continue;
-      const along = normalize(sub(relative(nearest + 1), relative(nearest - 1)));
-      const here = relative(nearest);
+      const along = normalize(step);
       const side = sub(here, scale(along, dot(here, along)));
       // Dead ahead there is no side to prefer: go over the top.
       const over = cross(cross(along, [0, 1, 0]), along);
@@ -292,13 +303,13 @@ export function planDetour(
         add(side, scale(length(over) > 1e-3 ? normalize(over) : [1, 0, 0], safe * 0.08)),
       );
       // Swing wide for as long as the body is anywhere near.
-      let first = nearest;
-      let end = nearest;
+      let first = Math.floor(nearest);
+      let end = Math.ceil(nearest);
       while (first > 0 && length(relative(first)) < safe * 4) first--;
       while (end < last && length(relative(end)) < safe * 4) end++;
       const at = nearest / last;
       const push = safe * 1.02 - miss;
-      let landed = nearest;
+      let landed = end;
       while (landed < last && (samples[landed].room ?? Infinity) > push * 2) landed++;
       const time = Math.max(0.05, landed / last - at);
       bumps.push({

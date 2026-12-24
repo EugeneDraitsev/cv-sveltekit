@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   OrbitRig,
   centreDisk,
+  flightPose,
   orbitPose,
   planDetour,
   poseBasis,
@@ -10,6 +11,8 @@ import {
   type Pose,
 } from './camera';
 import { add, length, scale, sub, type Vec3 } from './math';
+import { SystemState } from './systemState';
+import { GALAXY_SITES, systemAt } from '../world/galaxyMap';
 
 /** Vertical and horizontal middle of a disk's projected rim, in NDC. */
 function rimMiddle(pose: Pose, radius: number, aspect: number) {
@@ -113,6 +116,35 @@ describe('flight paths', () => {
         lastStep = step;
         last = eye;
       }
+    }
+  });
+
+  it('leave the orbit of a planet for the galaxy without crossing it', () => {
+    // The camera is between the star and the planet, the galaxy beyond both.
+    const state = new SystemState(systemAt(GALAXY_SITES[77]));
+    state.update(0);
+    const planet = state.planets[1];
+    const out = Math.atan2(planet.position[0], planet.position[2]);
+    const start = orbitPose(planet.position, out + Math.PI, 0, planet.radius * 4.8, 0, 40);
+    const end = orbitPose([0, 0, 0], out, 0, state.system.extent * 400, 0, 38);
+    const fly = (t: number, aside?: Vec3) =>
+      flightPose(start, end, [0, 0, 0], [0, 0, 0], t, 0.42, [0, 0.7], aside).eye;
+    const bodies = [planet, ...state.moons];
+    const detour = planDetour(Array.from({ length: 65 }, (_, i) => ({ eye: fly(i / 64), bodies })));
+    const nearest = (eye: (t: number) => Vec3) =>
+      Math.min(
+        ...Array.from({ length: 4001 }, (_, i) => length(sub(eye(i / 4000), planet.position))),
+      ) / planet.radius;
+    expect(nearest((t) => fly(t))).toBeLessThan(1);
+    expect(nearest((t) => fly(t, detour(t)))).toBeGreaterThan(1.9);
+  });
+
+  it('go round a body that stands between two samples', () => {
+    const body = { position: [1 / 6, 0.05, 0] as Vec3, radius: 0.05 };
+    const detour = plan([body]);
+    for (let i = 0; i <= 4000; i++) {
+      const eye = add(straight(i / 4000), detour(i / 4000));
+      expect(length(sub(eye, body.position))).toBeGreaterThan(0.05 * 1.9);
     }
   });
 
